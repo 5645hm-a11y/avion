@@ -28,7 +28,7 @@ public:
     static constexpr unsigned kMaxChannels = 8;
     static constexpr unsigned kMaxPhases = 1024;    // out_rate / gcd(in_rate, out_rate): every AAC rate pair fits.
     static constexpr unsigned kZeroCrossings = 128; // Kernel half-width at the cut-off rate.
-    // Setup only. Rates 8-192 kHz at most 4:1 apart; `capacity` input frames can be held (Room()).
+    // Setup only. Rates 8-192 kHz, down by at most 4:1; `capacity` input frames can be held (Room()).
     [[nodiscard]] bool Configure(core::LinearMemoryArena& arena, unsigned in_rate, unsigned in_channels, unsigned out_rate,
                                  unsigned out_channels, unsigned capacity = 4096) noexcept;
     [[nodiscard]] static bool Supported(unsigned in_rate, unsigned in_channels, unsigned out_rate, unsigned out_channels) noexcept;

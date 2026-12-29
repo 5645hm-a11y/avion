@@ -7,8 +7,8 @@
 **A zero-allocation perception and media engine. C++20 and Direct3D 12 inside, one C99 header outside.**
 
 <a href="LICENSING.md"><img alt="License: AGPLv3 + Commercial" src="https://img.shields.io/badge/License-AGPLv3%20%2B%20Commercial-D97757?style=for-the-badge&labelColor=181816"></a>
-<a href="docs/benchmarks.md"><img alt="MSVC Release & Debug: 246 / 246 passing" src="https://img.shields.io/badge/MSVC%20Release%20%26%20Debug-246%20%2F%20246%20passing-1F7A4C?style=for-the-badge&labelColor=181816"></a>
-<a href="tools/linux/gcc.sh"><img alt="Linux GCC ASan+UBSan: 102 / 102 passing" src="https://img.shields.io/badge/Linux%20GCC%20ASan%2BUBSan-102%20%2F%20102%20passing-1F7A4C?style=for-the-badge&labelColor=181816"></a>
+<a href="docs/benchmarks.md"><img alt="MSVC Release & Debug, version 0.1: 246 / 246 passing" src="https://img.shields.io/badge/MSVC%20Release%20%26%20Debug%20(0.1)-246%20%2F%20246%20passing-1F7A4C?style=for-the-badge&labelColor=181816"></a>
+<a href="tools/linux/gcc.sh"><img alt="Linux GCC ASan+UBSan: 106 / 106 passing" src="https://img.shields.io/badge/Linux%20GCC%20ASan%2BUBSan-106%20%2F%20106%20passing-1F7A4C?style=for-the-badge&labelColor=181816"></a>
 <a href="docs/benchmarks.md"><img alt="Heap allocations: 0 per 1,000 frames" src="https://img.shields.io/badge/Heap%20allocations-0%20per%201%2C000%20frames-D97757?style=for-the-badge&labelColor=181816"></a>
 <a href="docs/sdk.md"><img alt="SDK: C99 · C++20 · Python · .NET 8" src="https://img.shields.io/badge/SDK-C99%20%C2%B7%20C%2B%2B20%20%C2%B7%20Python%20%C2%B7%20.NET%208-3D3C38?style=for-the-badge&labelColor=181816"></a>
 
@@ -51,8 +51,9 @@ behind them, and players that must seek without a stall. The engine follows a fe
 ([docs/ENGINE_MANIFESTO.md](docs/ENGINE_MANIFESTO.md) states them in full):
 
 - **No third-party media code.** There is no FFmpeg, libav, libVLC, libmpv, SDL, Boost or Qt. The engine uses only the
-  operating system: Win32, COM, Direct3D 11/12, DXGI, DirectComposition, WASAPI, and Media Foundation's own decoders where the GPU
-  has no silicon for a codec.
+  operating system: Win32, COM, Direct3D 11/12, DXGI, DirectComposition, WASAPI; on Linux the kernel's sound interface, the sound
+  server's own protocol and Vulkan Video, with no client library. AAC is [decoded by the engine](docs/aac.md). Two codecs still go
+  through Windows: Opus, and AV1 where the GPU has no silicon for it.
 - **No heap allocation in steady state.** Memory is committed at start-up in `LinearMemoryArena`s (`VirtualAlloc`, pages
   touched in advance). The arenas are sealed before playback, and a later request fails instead of falling back to the heap.
   Every playback test runs under an allocation probe, and a single allocation fails it.
@@ -74,7 +75,7 @@ behind them, and players that must seek without a stall. The engine follows a fe
           │                                                             Media Foundation for AV1 when the GPU has none)
           │                                                                    │ VideoFrameDescriptor (surface + fence)
           ▼                                                                    ▼
-   AAC / Opus (platform MFT) ─► DSP ─► WASAPI      PLL clock ◄────── Renderer: NV12/P010 → RGB, tone map, scaling,
+   AAC (own) / Opus (MFT) ─► converter ─► DSP ─► WASAPI   PLL clock ◄────── Renderer: NV12/P010 → RGB, tone map, scaling,
                                                                      perception passes, HUD and subtitles (SDF), present
 ```
 
@@ -82,7 +83,9 @@ behind them, and players that must seek without a stall. The engine follows a fe
 |---|---|
 | [`include/media/core`](include/media/core) | The arena, the SPSC ring, the 64-byte descriptors: the rules above, in code |
 | [`src/demux`](src/demux) | ISO BMFF (with fragments, edit lists, a compact pooled index for multi-hour files) and Matroska/WebM (Cues, lacing, unknown-size clusters) |
-| [`src/codec`](src/codec) | H.264 and HEVC syntax parsers (SPS/PPS/slice headers, DPB, POC, reference lists) for D3D12 Video and for bitstream perception |
+| [`src/codec`](src/codec) | H.264 and HEVC syntax parsers (SPS/PPS/slice headers, DPB, POC, reference lists) for D3D12 Video, Vulkan Video and bitstream perception; the [AAC-LC decoder](docs/aac.md) |
+| [`src/audio`](src/audio) | The sample-rate converter, DSP, time stretching, loudness, voice detection |
+| [`src/platform`](src/platform) | What touches the system: Windows (D3D12 Video, WASAPI, IOCP, HTTP), Linux ([sound](docs/linux-audio.md) without a library), [Vulkan Video](docs/vulkan.md) |
 | [`src/render`](src/render) | The Direct3D 12 renderer, colour pipeline, HDR tone mapping, the neural upscaler and their HLSL |
 | [`src/video`](src/video) | Perception: flow, time to contact, objects, the virtual IMU, stabilisation, horizon, vibrometry, event camera, tensors |
 | [`src/engine`](src/engine) | The playback coordinator (the windowed engine) and the host-driven engine |
@@ -133,11 +136,13 @@ build\Release\media_player_demo.exe video.mkv                # Play a file, or a
 Every target builds with `/W4 /WX`. `--target avion` builds `avion.dll`, and `--target avion_packages` builds the Python wheel and
 the NuGet package.
 
-**Linux** (the portable core: demuxers, codec syntax, clock, perception, DSP, the C99 SDK in host mode). You need GCC 13. Each
-suite is built twice, at `-O2` and with ASan/UBSan, and run:
+**Linux** (the portable core: demuxers, codec syntax, AAC, clock, perception, DSP, the C99 SDK in host mode; and as libraries of
+their own, [sound output](docs/linux-audio.md) and a [Vulkan Video decoder](docs/vulkan.md)). There is no Linux player window yet,
+and the host-driven engine does not use those two by itself: the host connects them. You need GCC 13.
 
 ```bash
-bash tools/linux/gcc.sh
+cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release && cmake --build build-linux -j && ctest --test-dir build-linux
+bash tools/linux/gcc.sh      # Every portable suite twice: at -O2 and with ASan/UBSan.
 ```
 
 **Test fixtures.** Synthetic fixtures are written by the suite itself (its fixture-making tests run first). The real-world ones are
@@ -219,16 +224,25 @@ players).
 ## Formats
 
 MP4/MOV and MKV/WebM. H.264 and HEVC (8 and 10-bit, HDR10/HLG) are decoded on the GPU. AV1 goes through Windows' own decoder
-when the GPU has none (ENGINE_MANIFESTO.md, 2E). Sound can be AAC up to 5.1, Opus or PCM. Subtitles can be SRT, WebVTT, tx3g or ASS (text),
-and chapters are read too. Files can be local or over HTTP(S) range requests with custom headers. VP9, AC-3, DTS, FLAC and
+when the GPU has none (ENGINE_MANIFESTO.md, 2E). Sound can be AAC-LC up to 7.1, Opus or
+PCM, and is converted to the endpoint's rate by the engine's own [converter](docs/tracks.md) (residual about −149 dB between 44.1
+and 48 kHz). Subtitles can be SRT, WebVTT, tx3g or ASS (text), and chapters are read too. Files can be local or over HTTP(S) range requests with custom headers. VP9, AC-3, DTS, FLAC and
 image subtitles are refused, each with a reason (`media_probe`).
 
 ## Verification
 
-The figures here are measured, and the losses are published next to the wins. MSVC x64 `/W4 /WX`, CTest serial, with a browser
-decoding video on the same iGPU: **246 / 246** in Release and in Debug. GCC 13 at `-O2` and with ASan/UBSan: **102 / 102**. A
-fresh clone of this repository builds without a warning and passes 229 / 229 with nothing skipped (the other 17 need large or
-third-party footage that is not in git).
+The figures here are measured, and the losses are published next to the wins. Version 0.1, MSVC x64
+`/W4 /WX`, CTest serial, on the UHD 630 machine with a browser decoding video on the same iGPU: **246 / 246** in Release and in
+Debug; a fresh clone built without a warning and passed 229 / 229 with nothing skipped (the other 17 need large or third-party
+footage that is not in git).
+
+The current code (2026-12-29: own AAC decoder and rate conversion, Linux sound, Vulkan Video) was tested on another machine, an
+i7-1355U with Iris Xe, in Release only: **221 of 241** pass. One test is skipped (Vulkan cannot decode 10-bit HEVC with that
+driver). Sixteen of the others need B pictures, which this GPU's hardware encoder does not write when the fixtures are made; three
+(`media_bitstream_perception_tests`, `media_hud_window_tests`, `media_palette_window_tests`) fail in the same way on this machine
+with version 0.1. The A–B loop tests are at the edge of their 5 ms limit here and sometimes miss it, as version 0.1 does. GCC 13 at
+`-O2` and with ASan/UBSan: **106 / 106**. CTest on Linux: 45 pass and 7 Vulkan decoding tests are skipped, for want of a driver
+with video decoding there.
 
 ## Licence
 

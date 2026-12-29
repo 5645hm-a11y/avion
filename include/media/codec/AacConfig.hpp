@@ -24,6 +24,9 @@ struct AacConfig {
     unsigned channels = 0;              // Including LFE.
     std::uint32_t channel_mask = 0;
     bool program_config = false;
+    // The layout's channel elements in the order a unit carries them (tags only for a PCE), and each one's speakers.
+    struct Element { bool pair = false, lfe = false; std::uint8_t tag = 0; std::uint32_t speakers = 0; } elements[8]{};
+    unsigned element_count = 0;
     unsigned front_elements = 0, side_elements = 0, back_elements = 0, lfe_elements = 0; // PCE element counts.
 };
 // Parses without allocating. Ready: AAC-LC with 1024-sample frames and a speaker layout representable as a
@@ -33,14 +36,15 @@ struct AacConfig {
 // parsed before the failure are left filled in (object_type, sample_rate, channel_configuration).
 AacConfigStatus ParseAacConfig(std::span<const std::byte> asc, AacConfig& config) noexcept;
 // Placement of decoded PCM (channels in `mask` bit order) on the engine's output layouts: mono and stereo pass
-// through; 3- to 6-channel programmes land on 5.1 (FL FR FC LFE BL BR). Side surrounds take the surround pair, a
-// back centre is split to both surrounds at -3 dB, missing speakers stay silent. `mix[out][in]` holds the gains.
-// False: more than 6 channels, or a speaker with no 5.1 slot (front-of-centre pairs).
+// through; programmes with both side and back speakers land on 7.1 (FL FR FC LFE BL BR SL SR), the others of 3 or more
+// channels on 5.1 (FL FR FC LFE BL BR), where side surrounds take the surround pair. A back centre is split to both backs at
+// -3 dB, a front-of-centre speaker to its front and the centre at -3 dB; missing speakers stay silent. `mix[out][in]` holds
+// the gains. False: more than 8 channels, no channel, or a top speaker.
 struct ChannelMap {
     unsigned in_channels = 0, out_channels = 0;
     std::uint32_t out_mask = 0;
     bool identity = true;
-    float mix[6][6]{};
+    float mix[8][8]{};
 };
 bool MapToOutput(std::uint32_t mask, ChannelMap& map) noexcept;
 }

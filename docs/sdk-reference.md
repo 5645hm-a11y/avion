@@ -107,7 +107,7 @@ media_engine_post_control(e, MEDIA_CONTROL_AUDIO_TRACK, 3, id);
 - The list holds every track of the file (refused ones too, with `selectable` 0) and the subtitle sidecar (id 0).
 - It is fixed from open to close, so any thread may read it.
 - `active` is what the engine last published: the video that plays, the audio playing, the subtitles shown.
-- Both modes since API 17. Host mode lists the audio tracks it plays (PCM, or through the host's `decode_audio`) as selectable,
+- Both modes since API 17. Host mode lists the audio tracks it plays (PCM and AAC-LC, or through the host's `decode_audio`) as selectable,
   and the file's own subtitle tracks (MP4 timed text, Matroska text and ASS) as channels of its subtitle track; the two
   `MEDIA_CONTROL_*_TRACK` controls run on the host's thread at its next step. A live sensor has no tracks (count 0).
 - `codec` for a Matroska track is its MP4 name: `avc1`, `hvc1`, `av01`, `mp4a`, `Opus`; `text` and `ssa` for subtitles.
@@ -169,8 +169,8 @@ media_engine_open_ex(e, "https://www.googleapis.com/drive/v3/files/<id>?alt=medi
 |---|---|---|
 | Containers | MP4, M4V, MOV (QuickTime, iPhone), 3GP; classic and fragmented (CMAF); **MKV and WebM** (API 17: SimpleBlock and BlockGroup, Xiph/EBML/fixed lacing, unknown-size clusters, chapters) | AVI, TS/M2TS, FLV, WMV, MPEG-PS; Matroska with compressed or encrypted frames (ContentEncodings) |
 | Video | H.264 Baseline/Main/High, progressive 4:2:0 8-bit; HEVC Main and Main 10 (HDR10 tone-mapped), on the GPU; **AV1** Main 4:2:0 8/10-bit through Windows' own software decoder (the AV1 Video Extension; API 17, ENGINE_MANIFESTO.md 2E) | VP9, VP8, MPEG-2, VC-1; H.264 10-bit, 4:2:2, 4:4:4, interlaced; AV1 on the GPU (no D3D12 AV1 decoding here; UHD 630 has none) |
-| Audio (windowed) | AAC-LC up to 5.1, **Opus** mono/stereo (Windows' decoders) | AC-3/E-AC-3, DTS, FLAC, MP3, Vorbis, 7.1 AAC, multichannel Opus |
-| Audio (host mode) | PCM tracks; anything the host's `decode_audio` decodes (AAC and Opus units are handed to it) | |
+| Audio (windowed) | AAC-LC up to 7.1 (the engine's own decoder, [aac.md](aac.md)), **Opus** mono/stereo (Windows' decoder) | HE-AAC, AC-3/E-AC-3, DTS, FLAC, MP3, Vorbis, multichannel Opus |
+| Audio (host mode) | PCM and AAC-LC up to 7.1, by the engine, on every platform; with a `decode_audio` of the host's, AAC and Opus units are handed to it instead | Opus without `decode_audio` |
 | Edits and timing | one edit, leading empty edits (a delayed track), a last sample of no duration, a short last AAC frame; Matroska's CodecDelay | multi-segment edits, rate edits |
 | Subtitles | tx3g (MP4 timed text), **Matroska S_TEXT/UTF8, WebVTT, ASS/SSA** (text only, styling dropped), SRT/WebVTT sidecar at open, **a sidecar after open in host mode** | PGS, VobSub; a sidecar after open in the windowed engine |
 

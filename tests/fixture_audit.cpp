@@ -178,7 +178,7 @@ void AuditMedia(const wchar_t* path, const char* name, const Hardware& hw, unsig
                                 config.channel_mask, config.channel_configuration, config.program_config ? ", PCE" : "", t.sample_count, seconds, t.roll_distance);
                     if (config.sample_rate != t.sample_rate || config.channels != t.channels)
                         std::printf("         note: the sample entry declares %u Hz, %u ch\n", t.sample_rate, t.channels);
-                    verdict.audio_supported = parsed == codec::AacConfigStatus::Ready && config.channels <= platform::windows::Win32AacDecoder::kPlatformChannels;
+                    verdict.audio_supported = parsed == codec::AacConfigStatus::Ready && config.channels <= platform::windows::Win32AacDecoder::kChannels;
                     if (verdict.audio_supported) {
                         decode_audio = aac.Prepare({record, n}, t.sample_rate, t.channels);
                         if (!decode_audio) std::printf("         AAC decoder refused the configuration: %08lx\n", static_cast<unsigned long>(aac.LastError()));

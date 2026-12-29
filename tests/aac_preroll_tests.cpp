@@ -1,4 +1,4 @@
-// Seek pre-roll for AAC-LC through the production Win32AacDecoder (Microsoft AAC MFT). A continuous decode
+// Seek pre-roll for AAC-LC through the production Win32AacDecoder (the engine's own AAC decoder). A continuous decode
 // is the reference: after a flush, decoding restarted at the target access unit lacks the previous frame's
 // MDCT overlap, while a pre-rolled restart (earlier access units decoded and discarded) must reproduce the
 // reference exactly from the target sample on, and the armed fade-in must be an exact linear ramp over it.
@@ -85,15 +85,15 @@ int main() {
     std::vector<float> reference(kSamples), output(kSamples);
     auto bytes = [](std::vector<float>& v, std::size_t frame) { return std::as_writable_bytes(std::span(v)).subspan(frame * kChannels * 4); };
     auto decode = [&](unsigned packet) { return decoder.Decode(packets[packet], static_cast<std::int64_t>(packet) * kDuration, kDuration); };
-    // Continuous reference. The MFT withholds its first output, so PCM is timed by counting output frames
-    // from the first decoded access unit, exactly as the engine clocks it; the drain yields the last unit.
+    // Continuous reference. PCM is timed by counting output frames from the first decoded access unit, exactly as the engine
+    // clocks it; every unit's frames come with it, the drain has none.
     unsigned total = 0, withheld = 0;
     for (unsigned p = 0; p < kPackets; ++p) {
         CHECK(decode(p)); if (!decoder.Pending()) ++withheld;
         total += decoder.Read(bytes(reference, total));
     }
     CHECK(decoder.Drain()); total += decoder.Read(bytes(reference, total));
-    CHECK(total == kPackets * kFrame && withheld == 1);
+    CHECK(total == kPackets * kFrame && withheld == 0);
     // Restart as the engine's seek does: decode from `preroll` units before the target's unit, drop output
     // frames before the target frame by count (through the drain when needed), arm the fade on the first kept
     // frame. Returns the frames kept in `output`, which must continue the reference from `target`.

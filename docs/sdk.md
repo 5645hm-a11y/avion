@@ -107,7 +107,7 @@ media_engine_config_init(&config);
 config.playback = MEDIA_PLAYBACK_HOST;
 config.on_present = present;          /* The picture due now: planes (software bridge) or the pts the host decoded. */
 config.decode_video = NULL;           /* NULL: the engine's software bridge; else the host's decoder gets every access unit. */
-config.decode_audio = NULL;           /* NULL: PCM tracks only; else the host decodes AAC / Opus. */
+config.decode_audio = NULL;           /* NULL: PCM and AAC-LC, by the engine; else the host decodes AAC / Opus. */
 config.audio_rate = 48000; config.audio_channels = 2;
 config.voice_input = MEDIA_VOICE_HOST; /* The host feeds its microphone (16 kHz mono). */
 media_engine_create(&config, storage, sizeof storage, &engine);
@@ -124,7 +124,7 @@ while (media_engine_step(engine, now()) == MEDIA_OK) { /* the host's loop */ }
 | File | `step` | [`FileBlockSource`](../include/media/platform/FileBlockSource.hpp): 8 blocks of 1 MiB from the arena, unbuffered stdio (UTF-8 paths, wide on Windows) |
 | Demux | `step` | `IsobmffParser` (classic and fragmented MP4; seek, track switch); audio read at most 250 ms ahead, so a switch is heard within that |
 | Video | `step` | `H264SyntaxParser` / `HevcSyntaxParser` (DPB, marking, POC) then [`H264PcmDecoder`](../include/media/codec/H264PcmDecoder.hpp) (the software bridge) or the host's `decode_video`; 12 pictures in presentation order |
-| Audio | `step` | PCM tracks decoded by the engine (`ipcm`, `fpcm`, `sowt`, `twos`: new in the demuxer), or the host's `decode_audio`; `PcmConverter` to the host's rate and channels; an SPSC `PcmRingBuffer` |
+| Audio | `step` | PCM tracks decoded by the engine (`ipcm`, `fpcm`, `sowt`, `twos`: new in the demuxer), AAC-LC by the engine's own decoder ([aac.md](aac.md)), or the host's `decode_audio`; `PcmConverter` to the host's rate and channels; an SPSC `PcmRingBuffer` |
 | Sound | `pump_audio` | `DspProcessor` (mastering EQ, notch killer, speech ducking, audio zoom, night mode, clarity), `TimeStretcher` (speed), `OutputGain` (volume, mute) |
 | Clock | `pump_audio` / `step` | `PredictiveMasterClock` anchored on what was pumped and when (the host's clock); without audio, the step's clock |
 | Pictures | `step` | the due picture to `on_present` (older ones dropped), with the caption on screen, the view (zoom and centre) and the status cue; then its frame signature, measured on the CPU from the decoded planes exactly as the GPU's statistics pass samples them |

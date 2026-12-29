@@ -32,6 +32,16 @@ constexpr std::uint32_t kConfigurationMask[15]{
     speaker::Stereo | speaker::FrontCenter | speaker::LowFrequency | speaker::BackCenter | speaker::SideLeft | speaker::SideRight, // 11: 6.1
     speaker::Surround71, // 12: 7.1 with side and rear surround pairs.
     0, 0};               // 13 (22.2) and 14 (7.1 with top speakers) have no WAVEFORMATEXTENSIBLE layout here.
+// The elements of the fixed configurations, by their speakers (0 ends a row).
+constexpr std::uint32_t kSides = speaker::SideLeft | speaker::SideRight, kBacks = speaker::BackLeft | speaker::BackRight, kInner = speaker::FrontLeftOfCenter | speaker::FrontRightOfCenter;
+constexpr std::uint32_t kConfigurationElements[13][5]{
+    {}, {speaker::FrontCenter}, {speaker::Stereo}, {speaker::FrontCenter, speaker::Stereo}, {speaker::FrontCenter, speaker::Stereo, speaker::BackCenter},
+    {speaker::FrontCenter, speaker::Stereo, kBacks}, {speaker::FrontCenter, speaker::Stereo, kBacks, speaker::LowFrequency},
+    {speaker::FrontCenter, kInner, speaker::Stereo, kBacks, speaker::LowFrequency}, {}, {}, {},
+    {speaker::FrontCenter, speaker::Stereo, kSides, speaker::BackCenter, speaker::LowFrequency}, {speaker::FrontCenter, speaker::Stereo, kSides, kBacks, speaker::LowFrequency}};
+void Add(AacConfig& config, std::uint32_t speakers, unsigned tag) noexcept {
+    if (config.element_count < 8) config.elements[config.element_count++] = {std::popcount(speakers) == 2, speakers == speaker::LowFrequency, static_cast<std::uint8_t>(tag), speakers};
+}
 // Places one PCE element (is_cpe) of a group on the next free speakers of that group.
 bool Place(unsigned group, bool pair, std::uint32_t& mask) noexcept {
     const auto take = [&](std::uint32_t bits) { if (mask & bits) return false; mask |= bits; return true; };
@@ -48,13 +58,15 @@ bool Place(unsigned group, bool pair, std::uint32_t& mask) noexcept {
 bool MapToOutput(std::uint32_t mask, ChannelMap& map) noexcept {
     map = {};
     map.in_channels = static_cast<unsigned>(std::popcount(mask));
-    if (!map.in_channels || map.in_channels > 6) return false;
-    if (mask == speaker::Mono || mask == speaker::Stereo || mask == speaker::Surround51) {
+    if (!map.in_channels || map.in_channels > 8) return false;
+    if (mask == speaker::Mono || mask == speaker::Stereo || mask == speaker::Surround51 || mask == speaker::Surround71) {
         map.out_channels = map.in_channels; map.out_mask = mask;
         for (unsigned c = 0; c < map.in_channels; ++c) map.mix[c][c] = 1;
         return true;
     }
-    map.out_channels = 6; map.out_mask = speaker::Surround51; map.identity = false;
+    const bool wide = (mask & (speaker::SideLeft | speaker::SideRight)) && (mask & (speaker::BackLeft | speaker::BackRight | speaker::BackCenter));
+    map.out_channels = wide ? 8 : 6; map.out_mask = wide ? speaker::Surround71 : speaker::Surround51; map.identity = false;
+    const unsigned side = wide ? 6 : 4;
     unsigned source = 0;
     for (std::uint32_t bit = 1; bit <= speaker::SideRight; bit <<= 1) {
         if (!(mask & bit)) continue;
@@ -63,10 +75,14 @@ bool MapToOutput(std::uint32_t mask, ChannelMap& map) noexcept {
         case speaker::FrontRight: map.mix[1][source] = 1; break;
         case speaker::FrontCenter: map.mix[2][source] = 1; break;
         case speaker::LowFrequency: map.mix[3][source] = 1; break;
-        case speaker::BackLeft: case speaker::SideLeft: map.mix[4][source] = 1; break;
-        case speaker::BackRight: case speaker::SideRight: map.mix[5][source] = 1; break;
+        case speaker::BackLeft: map.mix[4][source] = 1; break;
+        case speaker::BackRight: map.mix[5][source] = 1; break;
+        case speaker::SideLeft: map.mix[side][source] = 1; break;
+        case speaker::SideRight: map.mix[side + 1][source] = 1; break;
+        case speaker::FrontLeftOfCenter: map.mix[0][source] = map.mix[2][source] = 0.70710678f; break;
+        case speaker::FrontRightOfCenter: map.mix[1][source] = map.mix[2][source] = 0.70710678f; break;
         case speaker::BackCenter: map.mix[4][source] = map.mix[5][source] = 0.70710678f; break;
-        default: map = {}; return false; // Front-of-centre pair: no 5.1 slot.
+        default: map = {}; return false;
         }
         ++source;
     }
@@ -100,6 +116,7 @@ AacConfigStatus ParseAacConfig(std::span<const std::byte> asc, AacConfig& config
         if (!config.channel_mask) return config.channel_configuration == 13 || config.channel_configuration == 14 ?
             AacConfigStatus::Unsupported : AacConfigStatus::Invalid;
         config.channels = static_cast<unsigned>(std::popcount(config.channel_mask));
+        for (const auto speakers : kConfigurationElements[config.channel_configuration]) if (speakers) Add(config, speakers, 0);
         return AacConfigStatus::Ready;
     }
     // program_config_element().
@@ -122,9 +139,10 @@ AacConfigStatus ParseAacConfig(std::span<const std::byte> asc, AacConfig& config
             unsigned pair = 0;
             if (!bits.Read(1, pair) || !bits.Read(4, tag)) return AacConfigStatus::Truncated;
             channels += pair ? 2 : 1;
-            if (!Place(group, pair != 0, mask)) representable = false;
+            const auto before = mask;
+            if (!Place(group, pair != 0, mask)) representable = false; else Add(config, mask & ~before, tag);
         }
-    for (unsigned i = 0; i < lfe; ++i) { if (!bits.Read(4, tag)) return AacConfigStatus::Truncated; mask |= speaker::LowFrequency; ++channels; }
+    for (unsigned i = 0; i < lfe; ++i) { if (!bits.Read(4, tag)) return AacConfigStatus::Truncated; mask |= speaker::LowFrequency; ++channels; Add(config, speaker::LowFrequency, tag); }
     for (unsigned i = 0; i < assoc; ++i) if (!bits.Read(4, tag)) return AacConfigStatus::Truncated;
     for (unsigned i = 0; i < coupling; ++i) if (!bits.Read(5, tag)) return AacConfigStatus::Truncated; // cc_element_is_ind_sw + tag.
     bits.Align(); // Relative to the start of the AudioSpecificConfig.

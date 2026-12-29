@@ -6,27 +6,29 @@
 #include <span>
 #include "media/platform/windows/NativeSampleLease.hpp"
 #include "media/codec/AacConfig.hpp"
+#include "media/codec/AacDecoder.hpp"
 namespace media::platform::windows {
-// Native synchronous AAC-LC MFT. All samples and buffers are created in Prepare.
-// Channel layouts: the AudioSpecificConfig (including a PCE) is parsed and passed whole to the MFT, which outputs
-// float PCM in WAVEFORMATEXTENSIBLE order with its channel mask. Output is mono, stereo, or 5.1 (FL FR FC LFE BL BR):
-// 3-, 4- and 5-channel programmes are placed on the 5.1 layout (missing speakers silent, a back centre split -3 dB
-// to both surrounds, side surrounds on the surround pair). The Microsoft decoder accepts at most 6 channels (5.1);
-// 7.1 is refused at every entry point on Windows 11 25H2, so Prepare reports kUnsupportedLayout for it.
+// The windowed engine's audio decoder. AAC-LC is decoded by the engine itself (codec::AacDecoder, docs/aac.md); Opus by Windows'
+// transform. Everything is created in Prepare; decoding allocates nothing.
+// Channel layouts: float PCM in WAVEFORMATEXTENSIBLE order, mono, stereo, 5.1 (FL FR FC LFE BL BR) or 7.1 (and SL SR); other
+// programmes are placed on those (codec::MapToOutput).
 class Win32AacDecoder final {
 public:
-    static constexpr unsigned kPlatformChannels = 6;
+    static constexpr unsigned kChannels = codec::AacDecoder::kMaxChannels; // AAC, at most (Windows' own decoder: 6).
     static constexpr HRESULT kUnsupportedLayout = static_cast<HRESULT>(0xA0000AACu); // Customer-defined failure: layout not decodable.
     ~Win32AacDecoder() noexcept;
     // `channels` is the sample entry's count; the ASC decides (muxers disagree on what PCE streams declare).
     bool Prepare(std::span<const std::byte> asc, unsigned sample_rate, unsigned channels) noexcept;
+    // The same through Windows' AAC decoder (at most 5.1; its output comes one unit late): the tests' reference and
+    // tools/derive_aac_tables.cpp. The engine does not use it.
+    bool PreparePlatform(std::span<const std::byte> asc, unsigned sample_rate) noexcept;
     // Opus (API 17, Matroska/WebM): the platform's Opus decoder (a Media Foundation transform, no configuration needed),
     // 48 kHz float, mono or stereo; packets of any duration the TOC allows (2.5 to 120 ms).
     bool PrepareOpus(unsigned channels) noexcept;
     bool Opus() const noexcept { return opus_; }
-    unsigned Channels() const noexcept { return out_channels_; }             // Output PCM channels (1, 2 or 6).
+    unsigned Channels() const noexcept { return out_channels_; }             // Output PCM channels (1, 2, 6 or 8).
     std::uint32_t OutputMask() const noexcept { return out_mask_; }          // Speakers of the output layout.
-    std::uint32_t DecoderMask() const noexcept { return decoder_mask_; }     // Speakers the MFT reported.
+    std::uint32_t DecoderMask() const noexcept { return decoder_mask_; }     // Speakers of the programme, as decoded.
     const codec::AacConfig& Config() const noexcept { return config_; }
     bool Decode(std::span<const std::byte> au, std::int64_t pts, std::int64_t duration) noexcept;
     bool Drain() noexcept;
@@ -45,6 +47,8 @@ public:
     HRESULT LastError() const noexcept { return error_; }
     void Close() noexcept;
 private:
+    struct Own { codec::AacDecoder decoder; float pcm[codec::AacDecoder::kFrames * codec::AacDecoder::kMaxChannels]; };
+    Own* own_ = nullptr;
     bool Produce() noexcept;
     bool Copy(std::byte* destination, unsigned frames) noexcept;
     IMFTransform* transform_ = nullptr;

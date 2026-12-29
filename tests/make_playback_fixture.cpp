@@ -952,12 +952,13 @@ int AudioOnly(const wchar_t* path) {
     std::printf("Music fixture (M4A): %zu AAC units, chapters at 0/3/6 s (440/1760/880 Hz), %zu bytes\n", audio.size(), w.b.size());
     return good ? 0 : 1;
 }
-int MultiTrack(const wchar_t* path) {
+// `rate`: of the English (first) and Hebrew tracks. 44100: the starting track is converted (docs/tracks.md).
+int MultiTrack(const wchar_t* path, unsigned rate) {
     constexpr unsigned kSeconds = 12;
     std::vector<Bytes> video; for (unsigned i = 0; i < kSeconds * 24; ++i) video.push_back(Video(i));
     Bytes asc_en, asc_he, asc_fr, asc_ar;
-    const auto english = Audio(kSeconds * 48000 / 1024 + 1, 2, false, 0, &asc_en, 48000, 440.0, true);
-    const auto hebrew = Audio(kSeconds * 48000 / 1024 + 1, 2, false, 0, &asc_he, 48000, 660.0, true);
+    const auto english = Audio(kSeconds * rate / 1024 + 1, 2, false, 0, &asc_en, rate, 440.0, true);
+    const auto hebrew = Audio(kSeconds * rate / 1024 + 1, 2, false, 0, &asc_he, rate, 660.0, true);
     const auto french = Audio(kSeconds * 44100 / 1024 + 1, 2, false, 0, &asc_fr, 44100, 880.0, true);
     const auto arabic = Audio(kSeconds * 48000 / 1024 + 1, 6, false, 0, &asc_ar, 48000, 550.0, true);
     if (english.size() < 500 || hebrew.size() < 500 || french.size() < 500 || arabic.size() < 500) return 1;
@@ -975,8 +976,8 @@ int MultiTrack(const wchar_t* path) {
         for (const auto& p : samples) { spec.offsets.push_back(static_cast<unsigned>(w.b.size())); spec.sizes.push_back(static_cast<unsigned>(p.size())); w.Data(p); }
     };
     TrackSpec v{1, "vide", "avc1", "und", "VideoHandler", true, 0, 48000, 2000}; v.sync_every_other = true;
-    TrackSpec en{2, "soun", "mp4a", "eng", "SoundHandler", true, 1}; en.asc = asc_en;
-    TrackSpec he{3, "soun", "mp4a", "heb", "SoundHandler", false, 1}; he.asc = asc_he;
+    TrackSpec en{2, "soun", "mp4a", "eng", "SoundHandler", true, 1, rate, 1024, rate}; en.asc = asc_en;
+    TrackSpec he{3, "soun", "mp4a", "heb", "SoundHandler", false, 1, rate, 1024, rate}; he.asc = asc_he;
     TrackSpec fr{4, "soun", "mp4a", "fra", "Commentary", false, 1, 44100, 1024, 44100}; fr.asc = asc_fr;
     TrackSpec es{5, "soun", "ac-3", "spa", "SoundHandler", false, 1, 48000, 1536};
     TrackSpec he_text{6, "sbtl", "tx3g", "heb", "", false, 2, 1000, 1500};
@@ -1012,7 +1013,8 @@ int wmain(int argc, wchar_t** argv) {
     const bool avc_software = argc == 3 && std::wcscmp(argv[2], L"--h264-bframes-sw") == 0;
     const bool avc = avc_software || (argc == 3 && std::wcscmp(argv[2], L"--h264-bframes") == 0);
     g_anamorphic = argc == 3 && std::wcscmp(argv[2], L"--anamorphic") == 0;
-    const bool multitrack = argc == 3 && std::wcscmp(argv[2], L"--multitrack") == 0;
+    const bool multitrack_44k = argc == 3 && std::wcscmp(argv[2], L"--multitrack-44k") == 0;
+    const bool multitrack = multitrack_44k || (argc == 3 && std::wcscmp(argv[2], L"--multitrack") == 0);
     const bool chapters = argc == 3 && std::wcscmp(argv[2], L"--chapters") == 0;
     const bool chapters_qt = argc == 3 && std::wcscmp(argv[2], L"--chapters-qt") == 0;
     const bool audio_only = argc == 3 && std::wcscmp(argv[2], L"--audio-only") == 0;
@@ -1031,7 +1033,7 @@ int wmain(int argc, wchar_t** argv) {
     Hr(CoInitializeEx(nullptr, COINIT_MULTITHREADED)); Hr(MFStartup(MF_VERSION, MFSTARTUP_LITE));
     if (longform) { const int result = LongForm(argv[1]); (void)MFShutdown(); CoUninitialize(); return result; }
     if (pacing) { const int result = Pacing(argv[1], pacing); (void)MFShutdown(); CoUninitialize(); return result; }
-    if (multitrack) { const int result = MultiTrack(argv[1]); (void)MFShutdown(); CoUninitialize(); return result; }
+    if (multitrack) { const int result = MultiTrack(argv[1], multitrack_44k ? 44100u : 48000u); (void)MFShutdown(); CoUninitialize(); return result; }
     if (audio_only) { const int result = AudioOnly(argv[1]); (void)MFShutdown(); CoUninitialize(); return result; }
     if (tracking) { const int result = Tracking(argv[1]); (void)MFShutdown(); CoUninitialize(); return result; }
     if (horizon || letterbox) { const int result = Horizon(argv[1], letterbox); (void)MFShutdown(); CoUninitialize(); return result; }

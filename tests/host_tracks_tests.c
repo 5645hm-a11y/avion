@@ -7,7 +7,9 @@
  * - A snapshot into memory: too small a buffer says the size it needs (MEDIA_ERROR_STORAGE), then BGRA and RGBA of the same
  *   picture (channels swapped, alpha 255) with the frame hash of the BMP media_engine_save_snapshot writes of it.
  * - No allocation in the switch, the attaches, the snapshots or the steps around them.
- * - A Matroska file in host mode: its text subtitle track listed ("text", selectable, shown), its chapters. */
+ * - A Matroska file in host mode: its text subtitle track listed ("text", selectable, shown), its chapters.
+ * - Its AAC track, without a decode_audio: decoded by the engine (docs/aac.md), heard from the start and after a seek, with no
+ *   allocation while it plays. */
 #include "media/c_api.h"
 #if defined(_WIN32)
 #include <windows.h>
@@ -156,6 +158,36 @@ static void TestMatroska(const char* path) {
     media_engine_destroy(e);
 }
 
+static int DecodeNothing(void* context, const media_video_unit_t* unit) { (void)context; (void)unit; return 0; }
+/* The level of n x 10 ms of what the engine delivers. */
+static double Level(media_engine_t* e, unsigned n) {
+    double sum = 0; unsigned i, k;
+    for (i = 0; i < n; ++i) { Steps(e, 1); for (k = 0; k < 960; ++k) sum += (double)pump[k] * pump[k]; }
+    return sum / (n * 960.0);
+}
+static void TestAac(const char* path) {
+    media_engine_config_t config;
+    media_engine_t* e = NULL;
+    uint32_t active = 0;
+    double start, seek;
+    uint64_t allocations;
+    media_engine_config_init(&config);
+    config.playback = MEDIA_PLAYBACK_HOST; config.audio_rate = 48000; config.audio_channels = 2; config.decode_video = DecodeNothing;
+    CHECK(media_engine_create(&config, Aligned(storage), STORAGE - 4096, &e) == MEDIA_OK);
+    if (!e) return;
+    if (media_engine_open(e, path) != MEDIA_OK) { printf("FAIL open %s\n", path); ++failures; media_engine_destroy(e); return; }
+    CHECK(Active(e, MEDIA_TRACK_AUDIO, &active) && active != 0);
+    media_test_allocations_begin();
+    (void)Level(e, 20); start = Level(e, 50);
+    CHECK(media_engine_post_control(e, MEDIA_CONTROL_SEEK, 1.0, 2) == MEDIA_OK);
+    (void)Level(e, 20); seek = Level(e, 50);
+    allocations = media_test_allocations_end();
+    printf("AAC in host mode, by the engine: mean square %.2e from the start, %.2e after a seek; %llu allocations\n", start, seek, (unsigned long long)allocations);
+    CHECK(start > 1e-5 && seek > 1e-5 && start < 1 && seek < 1 && allocations == 0);
+    (void)media_engine_close(e);
+    media_engine_destroy(e);
+}
+
 static char args[3][1024];
 int main(int argc, char** argv) {
     int i;
@@ -174,6 +206,7 @@ int main(int argc, char** argv) {
     (void)argv;
     TestPortable(args[1]);
     TestMatroska(args[2]);
+    TestAac(args[2]);
     printf("%s: %d failure(s)\n", failures ? "FAILED" : "host tracks tests passed", failures);
     return failures ? 1 : 0;
 }

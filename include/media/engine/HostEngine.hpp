@@ -12,6 +12,7 @@
 #include "media/audio/SoundLocator.hpp"
 #include "media/audio/TimeStretcher.hpp"
 #include "media/clock/PredictiveMasterClock.hpp"
+#include "media/codec/AacDecoder.hpp"
 #include "media/codec/H264PcmDecoder.hpp"
 #include "media/codec/H264SyntaxParser.hpp"
 #include "media/codec/HevcSyntaxParser.hpp"
@@ -348,13 +349,15 @@ private:
         // Hardware decoding (API 14): the GPU's picture, to show or discard (gpu_display) and in the GPU's DPB (gpu_reference).
         platform::SurfaceHandle gpu{}; bool gpu_display = false, gpu_reference = false;
     };
-    struct AudioTrack { std::uint32_t index = 0, id = 0, rate = 0, channels = 0; demux::Codec codec{}; audio::PcmConverter* converter = nullptr; char language[4]{}; };
+    struct AudioTrack { std::uint32_t index = 0, id = 0, rate = 0, channels = 0; demux::Codec codec{}; bool own = false; audio::PcmConverter* converter = nullptr; char language[4]{}; };
     struct VoiceText { char text[124]; std::uint32_t bytes; };
     static_assert(sizeof(VoiceText) == 128);
     bool Fail(std::uint32_t stage) noexcept { error_ = stage; return false; }
     bool PrepareModules(const HostOptions&) noexcept;
     bool PrepareVideo() noexcept;
     bool PrepareAudio() noexcept;
+    bool OwnAac(const demux::TrackInfo&, AudioTrack&) noexcept; // AAC the engine decodes itself: the track's rate and layout.
+    std::int32_t DecodeOwn(std::span<const std::byte> unit) noexcept;
     bool PrepareSubtitles(const char* path) noexcept;
     void Catalogue() noexcept;                  // catalogue_ from the demuxer's tracks (after the subtitles, the audio slots).
     bool ImportEmbedded() noexcept;             // The file's subtitle tracks as WebVTT texts in embedded_arena_ (local file reads).
@@ -432,6 +435,8 @@ private:
     // Audio (Step's side).
     AudioTrack tracks_[kMaxAudioTracks]{}; unsigned track_count_ = 0, track_ = 0; bool audio_ = false;
     std::byte* audio_config_[kMaxAudioTracks]{}; std::uint32_t audio_config_bytes_[kMaxAudioTracks]{};
+    // The engine's own AAC decoder (docs/aac.md), when the host brings none: configured for the track that plays.
+    codec::AacDecoder* aac_ = nullptr; float* aac_pcm_ = nullptr; codec::ChannelMap aac_map_{};
     float* decoded_ = nullptr; float* converted_ = nullptr; // kChunk * 8 frames each (the track's channels, then the output's).
     std::uint32_t decoded_capacity_ = 0;
     std::int64_t audio_trim_ = INT64_MIN; // The epoch's start: audio before it is dropped.

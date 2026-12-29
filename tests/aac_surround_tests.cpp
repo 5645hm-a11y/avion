@@ -1,8 +1,8 @@
-// Multichannel AAC through the production Win32AacDecoder (Microsoft AAC MFT): channel negotiation, the decoder's
+// Multichannel AAC through the production Win32AacDecoder (the engine's own AAC decoder): channel negotiation, the decoder's
 // WAVEFORMATEXTENSIBLE mask, per-speaker routing (a distinct tone per input speaker), PCE-described layouts, layout
-// mapping onto 5.1, and the platform's 7.1 refusal. 5.1 is encoded natively during setup. The platform encoder makes
+// mapping onto 5.1 and 7.1, and the refusal of HE-AAC. 5.1 is encoded natively during setup. The platform encoder makes
 // only 1, 2 or 6 channels, and its frames cannot be split into elements without a Huffman-level parser, so other
-// layouts use constructed silent elements (ONLY_LONG, max_sfb 0: valid AAC-LC that the MFT decodes frame for frame).
+// layouts use constructed silent elements (ONLY_LONG, max_sfb 0: valid AAC-LC that decodes frame for frame).
 #include "media/platform/windows/Win32AacDecoder.hpp"
 #include "allocation_probe.hpp"
 #include <mferror.h>
@@ -169,8 +169,13 @@ int main() {
         float peak = 0; for (unsigned i = 0; i < frames * 6; ++i) peak = (std::max)(peak, std::fabs(pcm[i]));
         CHECK(peak == 0);
     }
-    // 4. 7.1 (configuration 12, and a PCE) and HE-AAC: parsed, then refused with kUnsupportedLayout, not a crash.
-    for (const auto& asc : {Asc(12), Pce(true, 2), Bytes{std::byte{0x2b}, std::byte{0x39}, std::byte{0x88}, std::byte{0x00}}}) {
+    // 4. 7.1 (configuration 12, and a PCE): eight channels, as they are.
+    for (const auto& asc : {Asc(12), Pce(true, 2)}) {
+        Win32AacDecoder decoder;
+        CHECK(decoder.Prepare(asc, kRate, 8) && decoder.Channels() == 8 && decoder.DecoderMask() == speaker::Surround71 && decoder.OutputMask() == speaker::Surround71);
+    }
+    // 5. HE-AAC: parsed, then refused with kUnsupportedLayout, not a crash.
+    for (const auto& asc : {Bytes{std::byte{0x2b}, std::byte{0x39}, std::byte{0x88}, std::byte{0x00}}}) {
         Win32AacDecoder decoder;
         CHECK(!decoder.Prepare(asc, kRate, 8) && decoder.LastError() == Win32AacDecoder::kUnsupportedLayout && decoder.Channels() == 0);
     }

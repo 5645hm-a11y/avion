@@ -71,7 +71,7 @@ bool PcmConverter::Mix(unsigned in, unsigned out, float (&mix)[kMaxChannels][kMa
 }
 bool PcmConverter::Supported(unsigned in_rate, unsigned in_channels, unsigned out_rate, unsigned out_channels) noexcept {
     float mix[kMaxChannels][kMaxChannels];
-    if (!RateOk(in_rate) || !RateOk(out_rate) || in_rate > 4u * out_rate || out_rate > 4u * in_rate || !Mix(in_channels, out_channels, mix)) return false;
+    if (!RateOk(in_rate) || !RateOk(out_rate) || in_rate > 4u * out_rate || out_rate > 24u * in_rate || !Mix(in_channels, out_channels, mix)) return false;
     return out_rate / std::gcd(in_rate, out_rate) <= kMaxPhases;
 }
 bool PcmConverter::Configure(core::LinearMemoryArena& arena, unsigned in_rate, unsigned in_channels, unsigned out_rate, unsigned out_channels, unsigned capacity) noexcept {

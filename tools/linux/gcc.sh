@@ -32,6 +32,7 @@ build semantic_search tests/semantic_search_tests.cpp src/ai/ConceptSearch.cpp s
 build session tests/session_tests.cpp src/session/MediaSession.cpp
 build bookmark_compare tests/bookmark_compare_tests.cpp src/session/MediaSession.cpp src/ai/LocalIntentDispatcher.cpp src/text/Utf8.cpp
 build aac_config tests/aac_config_tests.cpp src/codec/AacConfig.cpp
+build aac_decoder tests/aac_decoder_tests.cpp src/codec/AacDecoder.cpp src/codec/AacConfig.cpp
 build neural tests/neural_reference_tests.cpp src/video/NeuralUpscale.cpp
 build quality_governor tests/quality_governor_tests.cpp src/render/QualityGovernor.cpp
 build audio_dsp tests/audio_dsp_tests.cpp src/audio/DspProcessor.cpp src/audio/Loudness.cpp src/audio/MasteringEq.cpp
@@ -60,7 +61,7 @@ build eq_picture_scalar -DMEDIA_DSP_FORCE_SCALAR tests/eq_picture_tests.cpp src/
 # playing the portable fixture (written here by the portable tool) and hearing the custom wake corpus.
 g++ $W -O2 tests/make_portable_fixture.cpp -o build/linux/make_portable_fixture
 ./build/linux/make_portable_fixture build/linux/portable_fixture.mp4 > /dev/null
-SDK="src/sdk/CApi.cpp src/sdk/Probe.cpp src/demux/MatroskaReader.cpp src/engine/HostEngine.cpp src/platform/FileBlockSource.cpp src/codec/H264PcmDecoder.cpp src/codec/H264SyntaxParser.cpp src/codec/HevcSyntaxParser.cpp src/codec/Rbsp.cpp
+SDK="src/sdk/CApi.cpp src/sdk/Probe.cpp src/codec/AacDecoder.cpp src/codec/AacConfig.cpp src/demux/MatroskaReader.cpp src/engine/HostEngine.cpp src/platform/FileBlockSource.cpp src/codec/H264PcmDecoder.cpp src/codec/H264SyntaxParser.cpp src/codec/HevcSyntaxParser.cpp src/codec/Rbsp.cpp
   src/demux/IsobmffParser.cpp src/demux/MatroskaDemuxer.cpp src/demux/Demuxer.cpp src/video/TargetTracker.cpp src/video/Perception.cpp src/video/Stabilizer.cpp src/video/Orientation.cpp src/video/HorizonLevel.cpp src/video/Matte.cpp src/audio/SoundLocator.cpp src/ai/LocalIntentDispatcher.cpp src/ai/AcousticIntentRecognizer.cpp src/ai/FormantSynthesizer.cpp src/ai/AvionWakeGate.cpp
   src/ai/CustomWakeWord.cpp src/audio/DspProcessor.cpp src/audio/Loudness.cpp src/audio/MasteringEq.cpp src/audio/MicroVad.cpp src/audio/FilterbankFeatures.cpp src/audio/PcmConverter.cpp
   src/audio/PcmRingBuffer.cpp src/audio/TimeStretcher.cpp src/clock/PredictiveMasterClock.cpp src/timeline/ChapterTimeline.cpp src/ui/KineticHud.cpp src/subtitle/SubtitleTrack.cpp

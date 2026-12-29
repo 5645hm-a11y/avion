@@ -67,17 +67,19 @@ bool HostEngine::Open(const char* path, const HostOptions& options) noexcept {
         if (status == ParseStatus::Backpressure) break;
     }
     if (!parser_.MetadataReady()) { Close(); return Fail(5); }
-    // Tracks: the first usable video track; every audio track this engine can decode (PCM, or the host's decoder).
+    // Tracks: the first usable video track; every audio track this engine can decode (PCM, AAC-LC, or the host's decoder).
     for (std::uint32_t i = 0; i < parser_.TrackCount(); ++i) {
         const auto* t = parser_.Track(i);
         if (!t || t->refusal != demux::ParseError::None) continue;
         if (t->kind == demux::TrackKind::Video && video_index_ < 0 && (t->codec == Codec::H264 || t->codec == Codec::Hevc) &&
             (options.decode_video || options.gpu || t->codec == Codec::H264)) { video_index_ = static_cast<std::int32_t>(i); video_ = *t; video_id_ = t->id; }
         if (sound && t->kind == demux::TrackKind::Audio && track_count_ < kMaxAudioTracks &&
-            (t->codec == Codec::Pcm || ((t->codec == Codec::Aac || t->codec == Codec::Opus) && options.decode_audio))) {
-            auto& a = tracks_[track_count_++];
+            (t->codec == Codec::Pcm || t->codec == Codec::Aac || (t->codec == Codec::Opus && options.decode_audio))) {
+            AudioTrack a;
             a.index = i; a.id = t->id; a.rate = t->sample_rate; a.channels = t->channels; a.codec = t->codec;
+            if (t->codec == Codec::Aac && !options.decode_audio && !OwnAac(*t, a)) continue;
             ai::CanonicalLanguage(t->language, a.language);
+            tracks_[track_count_++] = a;
         }
         duration_ = (std::max)(duration_, t->duration_100ns);
     }
@@ -628,6 +630,28 @@ bool HostEngine::PrepareVideo() noexcept {
     }
     return true;
 }
+bool HostEngine::OwnAac(const demux::TrackInfo& t, AudioTrack& a) noexcept {
+    std::byte config[64]; codec::AacConfig c{}; codec::ChannelMap map{};
+    const auto bytes = static_cast<std::size_t>(t.configuration.bytes);
+    if (!bytes || t.configuration.bytes > sizeof(config) || !source_.ReadAt(t.configuration.offset, config, static_cast<std::uint32_t>(bytes)) ||
+        codec::ParseAacConfig({config, bytes}, c) != codec::AacConfigStatus::Ready || !codec::MapToOutput(c.channel_mask, map) ||
+        !audio::PcmConverter::Supported(c.sample_rate, map.out_channels, options_.audio_rate, options_.audio_channels)) return false;
+    a.own = true; a.rate = c.sample_rate; a.channels = map.out_channels; // The configuration's, not the sample entry's.
+    return true;
+}
+std::int32_t HostEngine::DecodeOwn(std::span<const std::byte> unit) noexcept {
+    if (audio_flush_unit_) { // A seek or a track switch. Configure allocates nothing.
+        if (!aac_->Configure({audio_config_[track_], audio_config_bytes_[track_]}) || !codec::MapToOutput(aac_->Config().channel_mask, aac_map_)) return -1;
+    }
+    (void)aac_->Decode(unit, aac_map_.identity ? decoded_ : aac_pcm_); // A damaged unit is silence.
+    if (!aac_map_.identity) for (unsigned f = 0; f < codec::AacDecoder::kFrames; ++f)
+        for (unsigned o = 0; o < aac_map_.out_channels; ++o) {
+            float v = 0;
+            for (unsigned c = 0; c < aac_map_.in_channels; ++c) v += aac_map_.mix[o][c] * aac_pcm_[f * aac_map_.in_channels + c];
+            decoded_[f * aac_map_.out_channels + o] = v;
+        }
+    return codec::AacDecoder::kFrames;
+}
 bool HostEngine::PrepareAudio() noexcept {
     const unsigned rate = options_.audio_rate, channels = options_.audio_channels;
     for (unsigned k = 0; k < track_count_; ++k) {
@@ -643,6 +667,12 @@ bool HostEngine::PrepareAudio() noexcept {
             audio_config_bytes_[k] = static_cast<std::uint32_t>(info->configuration.bytes);
             audio_config_[k] = static_cast<std::byte*>(arena_.Allocate(audio_config_bytes_[k], 16));
             if (!audio_config_[k] || !source_.ReadAt(info->configuration.offset, audio_config_[k], audio_config_bytes_[k])) return false;
+        }
+        if (t.own && !aac_) {
+            aac_ = arena_.Create<codec::AacDecoder>();
+            aac_pcm_ = static_cast<float*>(arena_.Allocate(sizeof(float) * codec::AacDecoder::kFrames * codec::AacDecoder::kMaxChannels, 64));
+            if (!aac_ || !aac_pcm_) return false;
+            audio_flush_unit_ = true;
         }
     }
     if (!PrepareOutput()) return false;
@@ -804,7 +834,7 @@ void HostEngine::Close() noexcept {
     if (gpu_ && options_.gpu) options_.gpu->CloseDecode(); // Its ledger is the arena's: before the arena goes.
     gpu_ = false;
     for (auto& p : pictures_) { p.gpu = {}; p.gpu_display = p.gpu_reference = false; }
-    source_.Close();
+    source_.Close(); aac_ = nullptr; aac_pcm_ = nullptr;
     for (auto* view : {&read_arena_, &embedded_arena_, &state_arenas_[0], &state_arenas_[1]}) if (view->Statistics().capacity_bytes) (void)view->Shutdown();
     for (auto* view : {&voice_arena_, &subtitle_arena_, &chapter_arena_, &telemetry_arena_}) if (view->Statistics().capacity_bytes) (void)view->Shutdown();
     if (arena_.Statistics().capacity_bytes) (void)arena_.Shutdown();
@@ -1010,8 +1040,8 @@ bool HostEngine::DecodeAudio(const core::MediaPacket& packet, std::span<const st
     } else {
         const HostAudioUnit unit{bytes.data(), static_cast<std::uint32_t>(bytes.size()), audio_config_[track_], audio_config_bytes_[track_],
                                  t.codec == Codec::Aac ? kCodecAac : kCodecOpus, t.rate, t.channels, audio_flush_unit_ ? kUnitFlush : 0u, pts};
+        const auto made = t.own ? DecodeOwn(bytes) : options_.decode_audio(options_.decoder_context, unit, decoded_, decoded_capacity_ * 8 / t.channels);
         audio_flush_unit_ = false;
-        const auto made = options_.decode_audio(options_.decoder_context, unit, decoded_, decoded_capacity_ * 8 / t.channels);
         frames = made > 0 ? static_cast<std::uint32_t>(made) : 0;
         const auto skip = trimmed(frames);
         if (frames > skip && !convert(decoded_ + static_cast<std::size_t>(skip) * t.channels, frames - skip)) return Fail(14);
@@ -1323,7 +1353,8 @@ bool HostEngine::Seek(std::int64_t target) noexcept {
     if (!parser_.Seekable()) return false;
     target = (std::clamp)(target, std::int64_t{0}, duration_ > 0 ? duration_ - 1 : std::int64_t{0});
     const auto from = MediaNow(last_now_);
-    if (!parser_.Seek(target, epoch_ + 1, 0)) return false;
+    // AAC overlaps: the unit before the target's is decoded too, and trimmed.
+    if (!parser_.Seek(target, epoch_ + 1, audio_ && tracks_[track_].own ? 1 : 0)) return false;
     phase_ = Phase::Draining;
     ++epoch_;
     if (have_held_) { (void)parser_.ReturnPacket(held_); have_held_ = false; }
@@ -1350,7 +1381,7 @@ bool HostEngine::SelectAudio(std::uint32_t slot) noexcept {
     if (slot >= track_count_ || slot == track_) return slot == track_;
     // The new track from where the ring's sound ends: the switch is heard without a gap or a repeat.
     const auto at = written_end_;
-    if (!parser_.SwitchTrack(tracks_[track_].index, tracks_[slot].index, at, 0)) return false;
+    if (!parser_.SwitchTrack(tracks_[track_].index, tracks_[slot].index, at, tracks_[slot].own ? 1 : 0)) return false;
     track_ = slot; audio_trim_ = at; audio_flush_unit_ = true;
     active_audio_.store(tracks_[slot].id, std::memory_order_release);
     if (auto* c = tracks_[slot].converter) c->Reset();

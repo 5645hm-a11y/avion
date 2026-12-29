@@ -56,8 +56,8 @@ void Formats() {
     constexpr unsigned rates[]{8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000};
     unsigned supported = 0;
     for (unsigned a : rates) for (unsigned b : {44100u, 48000u}) supported += PcmConverter::Supported(a, 2, b, 2) ? 1 : 0;
-    // 8 kHz to 44.1 or 48 kHz and 11.025 kHz to 48 kHz are more than 4:1 apart; every other AAC rate pair is supported.
-    CHECK(supported == 2 * std::size(rates) - 3);
+    CHECK(supported == 2 * std::size(rates)); // Every AAC rate pair.
+    CHECK(PcmConverter::Supported(44100, 2, 192000, 2)); CHECK(!PcmConverter::Supported(192000, 2, 44100, 2)); // Down by more than 4:1.
     CHECK(!PcmConverter::Supported(7999, 2, 48000, 2)); CHECK(!PcmConverter::Supported(48000, 2, 192001, 2));
     CHECK(!PcmConverter::Supported(48000, 3, 48000, 2)); CHECK(!PcmConverter::Supported(48000, 6, 48000, 8));
     CHECK(!PcmConverter::Supported(48000, 0, 48000, 2)); CHECK(!PcmConverter::Supported(48000, 2, 48000, 9));

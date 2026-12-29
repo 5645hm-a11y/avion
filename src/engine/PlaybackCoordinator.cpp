@@ -149,7 +149,7 @@ public:
             previous_ = x;
             if (++window_ == window) {
                 if (loud_ && a) { a->hz_sum += crossings_ * 0.5 * 100.0; ++a->windows; }
-                window_ = 0; crossings_ = 0; loud_ = true;
+                window_ = 0; crossings_ = 0; loud_ = level_ > 0.01f; // Before the tone: a filter's ringing at -149 dB is no tone.
             }
         }
         // For the script: the PCM committed so far ends inside a mark (its first step cuts one short on purpose).
@@ -167,7 +167,7 @@ private:
     std::uint64_t quiet_ = 0;
     std::int64_t phase_ = 0;
     float level_ = 0, previous_ = 0;
-    bool loud_ = true, grid_ = false, clipped_ = false;
+    bool loud_ = false, grid_ = false, clipped_ = false;
 };
 PlaybackCoordinator::~PlaybackCoordinator() noexcept { Close(); }
 std::int64_t PlaybackCoordinator::Now() const noexcept {
@@ -592,7 +592,9 @@ bool PlaybackCoordinator::Prepare(const wchar_t* path, PlaybackOptions options) 
         } else {
             const bool read = Configuration(audio_tracks_[slot], false, ascs_[slot], &asc_sizes_[slot]);
             decodable = read && codec::ParseAacConfig({ascs_[slot], asc_sizes_[slot]}, config) == codec::AacConfigStatus::Ready &&
-                        config.channels <= Win32AacDecoder::kPlatformChannels;
+                        config.channels <= Win32AacDecoder::kChannels;
+            // The configuration's rate, not the sample entry's (16 bits there: 96 kHz does not fit).
+            if (decodable) { audio_tracks_[slot].sample_rate = config.sample_rate; if (audio_.id == audio_tracks_[slot].id) audio_.sample_rate = config.sample_rate; }
         }
         if (!decodable) { if (first_undecodable < 0) first_undecodable = static_cast<int>(c); continue; }
         m.use = TrackUse::Selectable;
@@ -712,17 +714,17 @@ bool PlaybackCoordinator::Prepare(const wchar_t* path, PlaybackOptions options) 
     renderer_.SetInputIsolation(options.isolate_input); // Automated runs: scripted input only.
     duration_ = (std::max)(video_.duration_100ns, audio_.duration_100ns);
     if (audio_.id) {
-        // A layout the platform cannot decode (7.1 AAC on Windows' AAC decoder, HE-AAC, ...) drops the track instead of
+        // A stream the engine cannot decode (HE-AAC, a layout with coupling channels, ...) drops the track instead of
         // the playback: its packets are returned undecoded and the endpoint's silence clocks the video.
         codec::AacConfig config{};
         const bool opus = audio_.codec == demux::Codec::Opus;
         if (opus) { config.channels = audio_.channels; config.sample_rate = 48000; config.channel_mask = audio_.channels == 1 ? 0x4u : 0x3u; }
         const auto parsed = opus ? (audio_.channels <= 2 ? codec::AacConfigStatus::Ready : codec::AacConfigStatus::Unsupported) : codec::ParseAacConfig({asc_, asc_bytes_}, config);
         routing_.source_channels = config.channels; routing_.source_mask = config.channel_mask;
-        if (parsed != codec::AacConfigStatus::Ready || config.channels > Win32AacDecoder::kPlatformChannels) {
+        if (parsed != codec::AacConfigStatus::Ready || config.channels > Win32AacDecoder::kChannels) {
             routing_.status = AudioStatus::UnsupportedLayout; routing_.error = Win32AacDecoder::kUnsupportedLayout;
             ignored_audio_ = audio_.id; audio_ = {};
-        } else routing_.status = AudioStatus::Ready;
+        } else { routing_.status = AudioStatus::Ready; if (!opus) audio_.sample_rate = config.sample_rate; }
     }
     seekable_ = !parser_.Fragmented(); // Classic sample tables give random access without I/O.
     renderer_.ConfigureHud(duration_, options.test_hud || options.test_resize, HandleHud, this);
@@ -1102,7 +1104,7 @@ void PlaybackCoordinator::Worker() noexcept {
     Win32AacDecoder decoders[kMaxAudioTracks];
     Win32AacDecoder* aac = &decoders[first_slot_];
     WasapiOptions audio_options;
-    // Decoder first: its output layout (mono, stereo or 5.1) decides the endpoint format.
+    // Decoder first: its output layout (mono, stereo, 5.1 or 7.1) decides the endpoint format.
     const auto prepare_decoder = [](Win32AacDecoder& d, const demux::TrackInfo& t, std::span<const std::byte> asc) {
         return t.codec == demux::Codec::Opus ? d.PrepareOpus(t.channels) : d.Prepare(asc, t.sample_rate, t.channels);
     };
@@ -1115,9 +1117,16 @@ void PlaybackCoordinator::Worker() noexcept {
         if (FAILED(mf) || !av1_decoder_.Prepare(MFVideoFormat_AV1, video_.width, video_.height, ten_bit_, unit)) Fail(40, FAILED(mf) ? mf : av1_decoder_.LastError());
     }
     unsigned channels = audio_.id ? aac->Channels() : 2;
-    // The others can replace it at any rate and in any layout the converter takes (docs/tracks.md): the endpoint, the
-    // DSP and the clock keep the starting track's format, and another format's PCM is converted to it on its way to the
-    // endpoint (audio::PcmConverter, one per slot, prepared now). A track whose decoder cannot be prepared, or whose
+    // The output path runs at the endpoint's own rate, and in stereo for a mono track: the engine's converter does what Windows'
+    // would (docs/tracks.md, "Another rate or layout"). A pair of rates it does not take is left to Windows, as is an unknown mix.
+    EndpointMix mix{}; unsigned path_rate = audio_.sample_rate;
+    if (SUCCEEDED(mf) && decoder_ready && audio_.id) {
+        (void)Win32WasapiAudioSink::QueryMix(mix);
+        const unsigned wanted = channels == 1 && mix.channels >= 2 ? 2u : channels, rate = mix.sample_rate ? mix.sample_rate : path_rate;
+        if (audio::PcmConverter::Supported(audio_.sample_rate, channels, rate, wanted)) { path_rate = rate; channels = wanted; }
+    }
+    // Every track that can be chosen is converted to that format when its own differs (audio::PcmConverter, one per slot, prepared
+    // now): the endpoint, the DSP and the clock never change theirs. A track whose decoder cannot be prepared, or whose
     // format cannot be converted, stays listed, Incompatible.
     for (unsigned c = 0; c < track_count_; ++c) {
         auto& m = tracks_[c];
@@ -1126,15 +1135,15 @@ void PlaybackCoordinator::Worker() noexcept {
         const bool start = m.slot == first_slot_;
         const bool prepared = SUCCEEDED(mf) && decoder_ready && audio_.id &&
                               (start || prepare_decoder(other, t, {ascs_[m.slot], asc_sizes_[m.slot]}));
-        const bool usable = prepared && converters_[m.slot].Configure(arena_, start ? audio_.sample_rate : t.sample_rate, other.Channels(), audio_.sample_rate, channels);
+        const bool usable = prepared && converters_[m.slot].Configure(arena_, start ? audio_.sample_rate : t.sample_rate, other.Channels(), path_rate, channels);
+        if (start && prepared && !usable) Fail(9, E_OUTOFMEMORY);
         if (!usable && !start) { m.use = TrackUse::Incompatible; other.Close(); }
     }
     convert_scratch_ = static_cast<float*>(arena_.Allocate(sizeof(float) * 1024 * audio::PcmConverter::kMaxChannels));
     stretch_scratch_ = static_cast<float*>(arena_.Allocate(sizeof(float) * 1024 * audio::PcmConverter::kMaxChannels));
-    if (audio_.id && (!stretch_scratch_ || !stretcher_.Configure(arena_, audio_.sample_rate, channels))) { Fail(9, E_OUTOFMEMORY); }
+    if (audio_.id && (!stretch_scratch_ || !stretcher_.Configure(arena_, path_rate, channels))) { Fail(9, E_OUTOFMEMORY); }
     bool fold = false;
     if (SUCCEEDED(mf) && decoder_ready && audio_.id) {
-        EndpointMix mix{}; (void)Win32WasapiAudioSink::QueryMix(mix);
         routing_.endpoint_channels = mix.channels; routing_.endpoint_mask = mix.channel_mask;
         if (channels > 2) {
             const bool native = mix.channels >= channels && (mix.channel_mask & aac->OutputMask()) == aac->OutputMask();
@@ -1142,16 +1151,14 @@ void PlaybackCoordinator::Worker() noexcept {
             audio_options.allow_conversion = options_.surround == SurroundOutput::Passthrough;
             if (fold) dsp_controls_.spatial.store(true, std::memory_order_relaxed); // Headphones/stereo: binaural by default.
         }
-        // A programme rate the endpoint's shared mix does not run at (44.1 kHz audio on a 48 kHz endpoint, as in
-        // most downloaded files), or another channel count (mono, or stereo on a surround endpoint: some drivers refuse
-        // it): Windows converts. The stream and its clock stay in the programme's own frames.
-        if (mix.sample_rate && (mix.sample_rate != audio_.sample_rate || mix.channels != (fold ? 2u : channels))) audio_options.allow_conversion = true;
+        // A rate the converter does not take, or stereo on a surround endpoint (some drivers refuse it): Windows converts.
+        if (mix.sample_rate && (mix.sample_rate != path_rate || mix.channels != (fold ? 2u : channels))) audio_options.allow_conversion = true;
     }
     if (audio_.id) {
-        audio_options.format.sample_rate = audio_.sample_rate; audio_options.format.channels = static_cast<std::uint16_t>(fold ? 2 : channels);
+        audio_options.format.sample_rate = path_rate; audio_options.format.channels = static_cast<std::uint16_t>(fold ? 2 : channels);
         routing_.decoded_channels = aac->Channels(); routing_.decoded_mask = aac->DecoderMask();
         routing_.output_channels = audio_options.format.channels; routing_.fold_down = fold;
-        routing_.output_mask = fold ? 3u : aac->OutputMask();
+        routing_.output_mask = fold || channels != aac->Channels() ? 3u : aac->OutputMask(); routing_.output_rate = path_rate;
     }
     if (fold) fold_scratch_ = static_cast<float*>(arena_.Allocate(sizeof(float) * 1024 * 8));
     if (audio_.id && audio_options.format.sample_rate && audio_options.format.channels) {
@@ -1171,7 +1178,7 @@ void PlaybackCoordinator::Worker() noexcept {
         Fail(9, FAILED(mf) ? mf : !decoder_ready ? aac->LastError() : sink.LastError());
     } else { routing_.converting = sink.Converting(); sink.SetOutputGain(&output_gain_, &dsp_controls_); ready_.store(true); }
     // The audio saccade's locator: the programme's first two channels (front left and right), as decoded.
-    if (audio_.id && channels >= 2) (void)locator_.Configure(audio_options.format.sample_rate, channels, 0);
+    if (audio_.id && aac->Channels() >= 2) (void)locator_.Configure(audio_options.format.sample_rate, channels, 0);
     WorkerPhase(Phase::WorkerStart);
     while (!start_.load() && !stop_.load() && !error_.load()) YieldProcessor();
     // started: the endpoint has been primed and started once; paused: stopped by a UI command.
@@ -1230,15 +1237,17 @@ void PlaybackCoordinator::Worker() noexcept {
     std::int64_t cap_anchor = INT64_MIN, cap_origin = 0; std::uint64_t cap_start = 0; unsigned cap_frames = 0; std::uint32_t cap_epoch = 0; bool cap_done = false;
     unsigned pinned_left = 0, pinned_pos = 0; bool seamless = false;
     unsigned loudness_frames = 0;
-    ToneProbe probe; if (options_.test_tracks) probe.Configure(audio_.sample_rate, fold ? 2u : channels, &probe_);
-    SpeedProbe speed_probe; if (options_.test_speed) speed_probe.Configure(audio_.sample_rate, fold ? 2u : channels, &speed_run_, &speed_in_mark_);
-    // The decoded track's own rate, and the output path's (the starting track's): decoder frames are counted in the
+    ToneProbe probe; if (options_.test_tracks) probe.Configure(path_rate, fold ? 2u : channels, &probe_);
+    SpeedProbe speed_probe; if (options_.test_speed) speed_probe.Configure(path_rate, fold ? 2u : channels, &speed_run_, &speed_in_mark_);
+    // The decoded track's own rate, and the output path's (the endpoint's): decoder frames are counted in the
     // first, endpoint frames (`written`, the clock) in the second. `converter`: set while the playing track is of
     // another format than the output path's; `convert_phase`: where its first output frame lies after its first
     // kept input frame (a splice's target falls between two of the new track's frames).
     unsigned track_rate = audio_.sample_rate;
     const unsigned out_rate = audio_options.format.sample_rate ? audio_options.format.sample_rate : 48000;
-    audio::PcmConverter* converter = nullptr; double convert_phase = 0;
+    // `convert_skip`: output frames still to be dropped, so that the filter has its history where a pinned loop's PCM ends.
+    audio::PcmConverter* converter = !audio_.id || converters_[first_slot_].Identity() ? nullptr : &converters_[first_slot_];
+    double convert_phase = 0; unsigned convert_skip = 0;
     // The audio lead (docs/session.md, "The audio lead", 2026-10-30). Packets come in decode-time order, so while the video
     // packet in hand waits for a decoder surface (the presentation behind it: a slow GPU) the audio behind it could not be read
     // and the endpoint's PCM ran out (52 clock re-anchors in a neural-reuse run). When the PCM queued for the endpoint falls
@@ -1330,15 +1339,27 @@ void PlaybackCoordinator::Worker() noexcept {
     };
     // PCM ready for the endpoint: the decoder's, or what the converter can produce from what it holds, or the stretcher's.
     const auto pending = [&] { return aac->Pending() || (converter && converter->Available() != 0) || (stretching && stretcher_.Available() != 0); };
-    // The source's PCM (the converter's, or the decoder's), at most `most` frames into `out`. -1 on failure.
-    const auto read_source = [&](float* out, unsigned most) -> int {
-        if (converter) {
+    // The decoded PCM into the converter (remixed on the way in), which holds back the few frames its filter needs past each
+    // output frame. False on failure.
+    const auto feed_converter = [&]() -> bool {
+        for (;;) {
+            bool moved = false;
             while (aac->Pending() && converter->Room()) {
                 const unsigned n = (std::min)((std::min)(aac->PendingFrames(), converter->Room()), 1024u);
                 const unsigned got = aac->Read({reinterpret_cast<std::byte*>(convert_scratch_), static_cast<std::size_t>(n) * aac->Channels() * sizeof(float)});
-                if (got != n) { Fail(14, aac->LastError()); return -1; }
+                if (got != n) { Fail(14, aac->LastError()); return false; }
                 (void)converter->Push(convert_scratch_, got);
             }
+            while (convert_skip && converter->Available()) {
+                convert_skip -= converter->Pull(convert_scratch_, (std::min)((std::min)(converter->Available(), convert_skip), 1024u)); moved = true;
+            }
+            if (!moved) return true;
+        }
+    };
+    // The source's PCM (the converter's, or the decoder's), at most `most` frames into `out`. -1 on failure.
+    const auto read_source = [&](float* out, unsigned most) -> int {
+        if (converter) {
+            if (!feed_converter()) return -1;
             return static_cast<int>(converter->Pull(out, (std::min)(converter->Available(), most)));
         }
         const unsigned n = (std::min)(aac->PendingFrames(), most);
@@ -1365,7 +1386,7 @@ void PlaybackCoordinator::Worker() noexcept {
     };
     // The pinned loop PCM: endpoint frames `pcm` (`frames` of them, the next is committed frame `written`) into the capture.
     const auto capture = [&](const float* pcm, unsigned frames) {
-        if (cap_anchor == INT64_MIN || cap_done || !loop_pcm_ || speed != 1.0f || stretching || segment_count != 1 || converter || splicing || !have_origin) return;
+        if (cap_anchor == INT64_MIN || cap_done || !loop_pcm_ || speed != 1.0f || stretching || segment_count != 1 || splicing || !have_origin) return;
         const auto time = [&](std::uint64_t frame) { return audio_origin + static_cast<std::int64_t>(frame * 10000000ull / out_rate); };
         unsigned from = 0;
         if (!cap_frames) {
@@ -1441,14 +1462,7 @@ void PlaybackCoordinator::Worker() noexcept {
         }
         unsigned ready = 0;
         if (converter) {
-            // Another rate or layout: the decoded PCM moves into the track's converter (remixed on the way in), which
-            // holds back the few frames its filter needs past each output frame. The decoder is left empty.
-            while (aac->Pending() && converter->Room()) {
-                const unsigned n = (std::min)((std::min)(aac->PendingFrames(), converter->Room()), 1024u);
-                const unsigned got = aac->Read({reinterpret_cast<std::byte*>(convert_scratch_), static_cast<std::size_t>(n) * aac->Channels() * sizeof(float)});
-                if (got != n) { Fail(14, aac->LastError()); return -1; }
-                (void)converter->Push(convert_scratch_, got);
-            }
+            if (!feed_converter()) return -1;
             ready = converter->Available();
         } else ready = aac->PendingFrames();
         if (!ready) return 0;
@@ -1687,6 +1701,7 @@ void PlaybackCoordinator::Worker() noexcept {
             track_rate = audio_tracks_[next.slot].sample_rate;
             converter = converters_[next.slot].Identity() ? nullptr : &converters_[next.slot];
             if (converter) converter->Reset();
+            convert_skip = 0;
             record.rate = track_rate; record.channels = aac->Channels(); record.converted = converter != nullptr;
             audio_packets = audio_units = 0; produced = trim_frames = 0; skip_decoded_audio = false;
             if (end && !have_seek) { end = false; input_done_.store(false); } // The new track may have more to play.
@@ -1704,7 +1719,7 @@ void PlaybackCoordinator::Worker() noexcept {
             // the end of them; the endpoint gets the pinned PCM from A first. Without that PCM (another track, another speed),
             // it is an ordinary turn to A.
             const std::int64_t pinned_a = static_cast<std::int64_t>(static_cast<std::uint64_t>(seek.reserved[2]) | static_cast<std::uint64_t>(seek.reserved[3]) << 32);
-            const bool pinned_turn = (seek.reserved[1] & 1) && audio_.id && cap_done && pinned_a == cap_anchor && !converter && speed == 1.0f &&
+            const bool pinned_turn = (seek.reserved[1] & 1) && audio_.id && cap_done && pinned_a == cap_anchor && speed == 1.0f &&
                                      !stretching && seek.target_100ns > cap_origin;
             if ((seek.reserved[1] & 1) && audio_.id && !pinned_turn) seek.target_100ns = pinned_a;
             const auto& control = seek;
@@ -1783,6 +1798,7 @@ void PlaybackCoordinator::Worker() noexcept {
             // timeline, anchored at the first kept PCM frame (the target itself) or, without audio, the target.
             if (audio_.id && !aac->Flush()) { Fail(19, aac->LastError()); break; }
             if (converter) converter->Reset();
+            convert_skip = 0;
             silence_before += sink.SilenceFrames();
             if (sink.Reset() != EndpointStatus::Ready) { Fail(16, sink.LastError()); break; }
             dsp_.Reset(); ++dsp_resets_; analyser_.Reset(); locator_.Reset();
@@ -2018,7 +2034,12 @@ void PlaybackCoordinator::Worker() noexcept {
                         // converted track from the frame at or before it, its converter starting between that frame
                         // and the next, exactly at the target.
                         if (trimming && splicing && converter) {
-                            const std::int64_t exact = splice_at > audio_base ? (splice_at - audio_base) * track_rate : 0;
+                            std::int64_t exact = splice_at > audio_base ? (splice_at - audio_base) * track_rate : 0;
+                            if (seamless) { // No fade hides the join: the filter starts early enough to have its whole history there.
+                                const double step = static_cast<double>(track_rate) / out_rate * 1e7;
+                                convert_skip = static_cast<unsigned>((std::min)((converter->Taps() / 2 + 1) * 1e7 / step + 1, static_cast<double>(exact) / step));
+                                exact = (std::max)(exact - std::llround(convert_skip * step), 0ll);
+                            }
                             trim_frames = exact / 10000000; convert_phase = static_cast<double>(exact % 10000000) / 1e7;
                         } else if (trimming && splicing) trim_frames = splice_at > audio_base ? ((splice_at - audio_base) * track_rate + 5000000) / 10000000 : 0;
                         else if (trimming) trim_frames = seek_floor > audio_base ? (seek_floor - audio_base) * track_rate / 10000000 : 0;

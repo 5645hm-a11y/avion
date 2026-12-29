@@ -14,7 +14,7 @@
  *   on its thread (demux, decode, the clock, presentation through on_present, commands) and media_engine_pump_audio from
  *   its audio callback (the DSP, speed, volume; the clock follows what it pumped), and feeds its microphone with
  *   media_engine_feed_voice. The engine starts no thread. Video is decoded by the host's decoder (decode_video) or, for the
- *   streams it covers, by the engine's software bridge; audio is uncompressed PCM tracks, or the host's decoder (decode_audio).
+ *   streams it covers, by the engine's software bridge; audio is PCM and AAC-LC (the engine's own decoder), or the host's decoder (decode_audio).
  *   API 14, Windows: with MEDIA_OUTPUT_TEXTURE, H.264 and HEVC (8- and 10-bit) are decoded on the GPU by the engine's own
  *   decoder and drawn into texture output's shared textures (media_query_video_decoder says which decoder plays).
  *   Lifecycle: create -> open -> step / pump_audio ... until step says MEDIA_ERROR_EMPTY (the end) -> close -> destroy.
@@ -170,7 +170,7 @@ typedef struct media_engine_config {
     media_present_callback on_present;
     void* on_present_context;
     media_decode_video_callback decode_video; /* Null: the engine's software bridge (H.264 I_PCM and skipped macroblocks). */
-    media_decode_audio_callback decode_audio; /* Null: PCM tracks only. */
+    media_decode_audio_callback decode_audio; /* Null: PCM and AAC-LC, by the engine. Set: AAC and Opus units come here. */
     void* decoder_context;
     /* API 12 (docs/sdk.md, "Embedding: API 12"). MEDIA_PLAYBACK_WINDOW: the host's window (an HWND) to play inside. The engine's
      * picture becomes a borderless child filling its client area and following its size; the host draws everything else (its

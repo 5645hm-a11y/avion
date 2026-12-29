@@ -60,8 +60,9 @@ struct AudioRouting {
     AudioStatus status = AudioStatus::None;
     unsigned source_channels = 0, decoded_channels = 0, endpoint_channels = 0, output_channels = 0;
     std::uint32_t source_mask = 0, decoded_mask = 0, endpoint_mask = 0, output_mask = 0;
+    unsigned output_rate = 0; // Of the DSP and the endpoint: its own; a track at another is converted by the engine.
     bool fold_down = false;  // Surround rendered to stereo by the DSP (binaural or ITU downmix).
-    bool converting = false; // The endpoint converts (forced passthrough on a smaller endpoint).
+    bool converting = false; // The endpoint converts (forced passthrough on a smaller endpoint, or a rate the engine does not convert).
     HRESULT error = S_OK;    // Why an UnsupportedLayout track was dropped.
 };
 // One track of the media (docs/tracks.md): every trak of the container, and a subtitle sidecar file.

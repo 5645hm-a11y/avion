@@ -201,7 +201,7 @@ void Describe(platform::FileBlockSource& source, const demux::TrackInfo& t, medi
     if (t.kind == TrackKind::Audio) {
         if (t.codec == Codec::Aac) {
             Put(out.description, sizeof(out.description), "AAC, %u ch, %u Hz", t.channels, t.sample_rate);
-            if (t.channels > 6) Put(out.reason, sizeof(out.reason), "AAC with %u channels: Windows' AAC decoder takes 6 at most", t.channels);
+            if (t.channels > 8) Put(out.reason, sizeof(out.reason), "AAC with %u channels: 8 at most", t.channels);
             else out.supported = 1;
             return;
         }

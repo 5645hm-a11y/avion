@@ -105,16 +105,19 @@ void Mapping() {
     CHECK(MapToOutput(0x107u, m) && m.in_channels == 4 && m.mix[4][3] == 0.70710678f && m.mix[5][3] == 0.70710678f);
     // 3.0 (FL FR FC).
     CHECK(MapToOutput(0x7u, m) && m.out_channels == 6 && m.mix[2][2] == 1 && m.mix[4][0] == 0);
-    // No slot: more than six channels, front-of-centre pairs, top speakers, empty.
-    CHECK(!MapToOutput(speaker::Surround71, m) && m.out_channels == 0);
-    CHECK(!MapToOutput(speaker::Stereo | speaker::FrontLeftOfCenter | speaker::FrontRightOfCenter, m));
+    // 7.1 passes through; 6.1's back centre feeds both backs of 7.1, its sides keep theirs.
+    CHECK(MapToOutput(speaker::Surround71, m) && m.identity && m.out_channels == 8 && m.mix[7][7] == 1);
+    CHECK(MapToOutput(0x70fu, m) && m.in_channels == 7 && m.out_channels == 8 && m.mix[4][4] == 0.70710678f && m.mix[5][4] == 0.70710678f && m.mix[6][5] == 1 && m.mix[7][6] == 1);
+    // 7.1 wide: the inner front pair between its fronts and the centre, on 5.1.
+    CHECK(MapToOutput(0xffu, m) && m.in_channels == 8 && m.out_channels == 6 && m.mix[0][6] == 0.70710678f && m.mix[2][6] == 0.70710678f && m.mix[1][7] == 0.70710678f);
+    // No slot: top speakers, empty.
     CHECK(!MapToOutput(speaker::Stereo | 0x800u, m));
     CHECK(!MapToOutput(0, m));
-    // Every mask: a mapping that succeeds sums each input to at most sqrt(2) of power and never reads past 6 inputs.
+    // Every mask: a mapping that succeeds sums each input to at most sqrt(2) of power and never reads past 8 inputs.
     for (std::uint32_t mask = 0; mask < 0x1000; ++mask) {
         if (!MapToOutput(mask, m)) continue;
-        CHECK(m.in_channels <= 6 && (m.out_channels == 6 || m.identity));
-        for (unsigned c = 0; c < m.in_channels; ++c) { float power = 0; for (unsigned o = 0; o < 6; ++o) power += m.mix[o][c] * m.mix[o][c]; CHECK(power > 0.99f && power < 1.01f); }
+        CHECK(m.in_channels <= 8 && (m.out_channels == 6 || m.out_channels == 8 || m.identity));
+        for (unsigned c = 0; c < m.in_channels; ++c) { float power = 0; for (unsigned o = 0; o < 8; ++o) power += m.mix[o][c] * m.mix[o][c]; CHECK(power > 0.99f && power < 1.01f); }
     }
 }
 void Exhaustive() {

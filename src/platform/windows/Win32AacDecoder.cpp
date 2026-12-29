@@ -4,17 +4,28 @@
 #include <cstring>
 #include <algorithm>
 #include <bit>
+#include <new>
 
 namespace media::platform::windows {
 namespace { template<class T> void Release(T*& p) { if (p) { p->Release(); p = nullptr; } } }
 Win32AacDecoder::~Win32AacDecoder() noexcept { Close(); }
 bool Win32AacDecoder::Prepare(std::span<const std::byte> asc, unsigned rate, unsigned channels) noexcept {
     (void)channels;
-    if (transform_ || asc.size() < 2 || asc.size() > 64) return false;
-    if (codec::ParseAacConfig(asc, config_) != codec::AacConfigStatus::Ready || config_.sample_rate != rate || rate > 48000) {
+    if (own_ || transform_ || asc.size() < 2 || asc.size() > 64) return false;
+    codec::ChannelMap map{};
+    if (codec::ParseAacConfig(asc, config_) != codec::AacConfigStatus::Ready || config_.sample_rate != rate ||
+        config_.channels > kChannels || !codec::MapToOutput(config_.channel_mask, map)) { error_ = kUnsupportedLayout; return false; }
+    own_ = new (std::nothrow) Own;
+    if (!own_ || !own_->decoder.Configure(asc)) { Close(); error_ = E_OUTOFMEMORY; return false; }
+    map_ = map; in_channels_ = config_.channels; stride_ = in_channels_ * 4; decoder_mask_ = config_.channel_mask;
+    out_channels_ = map_.out_channels; out_mask_ = map_.out_mask; error_ = S_OK;
+    return true;
+}
+bool Win32AacDecoder::PreparePlatform(std::span<const std::byte> asc, unsigned rate) noexcept {
+    if (own_ || transform_ || asc.size() < 2 || asc.size() > 64) return false;
+    if (codec::ParseAacConfig(asc, config_) != codec::AacConfigStatus::Ready || config_.sample_rate != rate || rate > 48000 || config_.channels > 6) {
         error_ = kUnsupportedLayout; return false;
     }
-    if (config_.channels > kPlatformChannels) { error_ = kUnsupportedLayout; return false; } // 7.1: see the class comment.
     in_channels_ = config_.channels; stride_ = in_channels_ * 4;
     error_ = CoCreateInstance(CLSID_CMSAACDecMFT, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&transform_));
     IMFMediaType *input = nullptr, *output = nullptr;
@@ -50,7 +61,7 @@ bool Win32AacDecoder::Prepare(std::span<const std::byte> asc, unsigned rate, uns
     return Finish();
 }
 bool Win32AacDecoder::PrepareOpus(unsigned channels) noexcept {
-    if (transform_ || (channels != 1 && channels != 2)) { error_ = kUnsupportedLayout; return false; }
+    if (own_ || transform_ || (channels != 1 && channels != 2)) { error_ = kUnsupportedLayout; return false; }
     opus_ = true; in_channels_ = channels; stride_ = channels * 4;
     config_ = {}; config_.channels = channels; config_.sample_rate = 48000; config_.channel_mask = channels == 1 ? 0x4u : 0x3u;
     MFT_REGISTER_TYPE_INFO kind{MFMediaType_Audio, MFAudioFormat_Opus};
@@ -108,6 +119,12 @@ bool Win32AacDecoder::Finish() noexcept {
     return SUCCEEDED(error_);
 }
 bool Win32AacDecoder::Decode(std::span<const std::byte> au, std::int64_t pts, std::int64_t duration) noexcept {
+    if (own_) { // A damaged unit is played as silence (codec::AacDecoder): it never ends the playback.
+        if (Pending()) return false;
+        (void)own_->decoder.Decode(au, own_->pcm);
+        offset_ = 0; bytes_ = codec::AacDecoder::kFrames * stride_; decoded_frames_ += codec::AacDecoder::kFrames;
+        return true;
+    }
     if (!transform_ || Pending() || au.empty() || au.size() > 65536) return false;
     NativeSampleLease* input = nullptr;
     for (auto& slot : inputs_) if (slot.Available()) { input = &slot; break; }
@@ -123,6 +140,7 @@ bool Win32AacDecoder::Decode(std::span<const std::byte> au, std::int64_t pts, st
     return Produce();
 }
 bool Win32AacDecoder::Drain() noexcept {
+    if (own_ && !Pending()) return drained_ = true; // Every unit's frames came with it.
     if (!transform_ || Pending()) return false;
     if (!draining_) {
         error_ = transform_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
@@ -146,16 +164,17 @@ bool Win32AacDecoder::Produce() noexcept {
     bytes_ = bytes; decoded_frames_ += bytes / stride_; return true;
 }
 bool Win32AacDecoder::Copy(std::byte* destination, unsigned frames) noexcept {
-    BYTE* source = nullptr; error_ = output_buffer_->Lock(&source, nullptr, nullptr);
+    BYTE* source = own_ ? reinterpret_cast<BYTE*>(own_->pcm) : nullptr;
+    if (!own_) error_ = output_buffer_->Lock(&source, nullptr, nullptr);
     if (FAILED(error_)) return false;
     if (map_.identity) std::memcpy(destination, source + offset_, static_cast<std::size_t>(frames) * stride_);
     else for (unsigned i = 0; i < frames; ++i) {
-        float in[kPlatformChannels]{}, out[kPlatformChannels]{};
+        float in[kChannels]{}, out[kChannels]{};
         std::memcpy(in, source + offset_ + static_cast<std::size_t>(i) * stride_, stride_);
         for (unsigned o = 0; o < out_channels_; ++o) for (unsigned c = 0; c < in_channels_; ++c) out[o] += map_.mix[o][c] * in[c];
         std::memcpy(destination + static_cast<std::size_t>(i) * out_channels_ * 4, out, out_channels_ * 4);
     }
-    (void)output_buffer_->Unlock();
+    if (!own_) (void)output_buffer_->Unlock();
     // Linear fade-in over the armed ramp: a stream that starts mid-waveform does not step from silence.
     const unsigned channels = out_channels_;
     for (unsigned i = 0; i < frames && fade_done_ < fade_total_; ++i, ++fade_done_) {
@@ -188,6 +207,7 @@ unsigned Win32AacDecoder::Skip(unsigned frames) noexcept {
     offset_ += frames * stride_; return frames;
 }
 bool Win32AacDecoder::Flush() noexcept {
+    if (own_) { own_->decoder.Reset(); bytes_ = offset_ = 0; drained_ = false; fade_done_ = fade_total_ = 0; return true; }
     if (!transform_) return false;
     // Drops queued input/output (including drain state) and starts a new stream on the same prepared MFT.
     error_ = transform_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -196,6 +216,7 @@ bool Win32AacDecoder::Flush() noexcept {
     return SUCCEEDED(error_);
 }
 void Win32AacDecoder::Close() noexcept {
+    delete own_; own_ = nullptr;
     if (transform_) (void)transform_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
     Release(transform_); Release(output_); Release(output_buffer_); opus_ = false;
     for (auto& input : inputs_) input.Close();

@@ -1148,8 +1148,8 @@ int wmain(int argc, wchar_t** argv) {
         const char* status = r.status == media::engine::AudioStatus::Ready ? "ready" : r.status == media::engine::AudioStatus::UnsupportedLayout ?
                              "unsupported layout (video plays without audio)" : "no audio track";
         if (r.status != media::engine::AudioStatus::None)
-            std::printf("Audio: %s; source %u ch mask %03x -> decoded %u ch mask %03x; endpoint %u ch mask %03x -> output %u ch%s%s\n", status,
-                        r.source_channels, r.source_mask, r.decoded_channels, r.decoded_mask, r.endpoint_channels, r.endpoint_mask, r.output_channels,
+            std::printf("Audio: %s; source %u ch mask %03x -> decoded %u ch mask %03x; endpoint %u ch mask %03x -> output %u ch, %u Hz%s%s\n", status,
+                        r.source_channels, r.source_mask, r.decoded_channels, r.decoded_mask, r.endpoint_channels, r.endpoint_mask, r.output_channels, r.output_rate,
                         r.fold_down ? " (DSP fold-down)" : "", r.converting ? " (endpoint converts)" : "");
     }
     if (player.SubtitleState() != media::render::SubtitleStatus::Off) {
@@ -1171,7 +1171,7 @@ int wmain(int argc, wchar_t** argv) {
     // Generated fixtures: 72 video pictures at 24 fps and 141 AAC-LC access units (144384 PCM frames).
     // Every decoded picture is validated; cut pictures are decoded as references but never presented.
     const unsigned hidden = mode == Mode::Trim ? 1u : 0u;
-    // Surround fixtures: 72 pictures; the 5.1 track decodes about 141 access units, the 7.1 track none.
+    // Surround fixtures: 72 pictures; their tracks decode about 141 access units.
     const bool surround_fixture = mode == Mode::Surround || mode == Mode::Surround71;
     // Seeking modes replay or skip parts of the timeline, so whole-file frame counts do not apply.
     // A device loss re-decodes from a sync sample and skips the frames that fell due while the device was rebuilt.
@@ -1402,10 +1402,10 @@ int wmain(int argc, wchar_t** argv) {
                    r.StatusShown() >= 5 && player.Dropped() == 0 && player.Presented() > 250;
     }
     if (mode == Mode::Surround71) {
-        // 7.1 AAC (a PCE-described 8-channel stream) is recognised and dropped: the programme still plays, silently.
+        // 7.1 AAC (a PCE-described 8-channel stream): decoded whole by the engine, then as the endpoint takes it.
         const auto& r = player.Routing();
-        complete = complete && r.status == media::engine::AudioStatus::UnsupportedLayout && r.source_channels == 8 && r.source_mask == 0x63f &&
-                   player.AudioFrames() == 0;
+        complete = complete && r.status == media::engine::AudioStatus::Ready && r.source_channels == 8 && r.source_mask == 0x63f && r.decoded_channels == 8 &&
+                   r.decoded_mask == 0x63f && (r.endpoint_channels >= 8 || r.fold_down) && player.AudioFrames() == 144384;
     }
     if (mode == Mode::Resize) {
         // Each step: the swap chain has the new client size, the square video is letterboxed and centred, and the dock
@@ -2259,10 +2259,12 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("Switch %u: track %u -> %u (%u Hz, %u ch%s), %s at %.4f s (frame %llu), applied %.2f ms after the request; heard %.1f ms later (old audio queued)\n",
                         i + 1, s.from, s.to, s.rate, s.channels, s.converted ? ", converted" : "", s.spliced ? "spliced" : "cold", s.at / 1e7,
                         static_cast<unsigned long long>(s.frame), (s.applied - s.requested) / 1e4, s.queued / 1e4);
-            // French (44.1 kHz stereo) and Arabic (48 kHz 5.1) are converted to the English track's 48 kHz stereo; started
-            // on Arabic, every stereo track is converted to its 5.1 (and French to 48 kHz too).
-            const bool convert = from_surround ? s.to != 9 : s.to == 4 || s.to == 9;
-            splices = splices && s.converted == convert && s.rate == (s.to == 4 ? 44100u : 48000u) && s.channels == (s.to == 9 ? 6u : 2u);
+            // The path: the endpoint's rate, and the starting track's channels (stereo, or Arabic's 5.1). A track of another
+            // format is converted to it.
+            unsigned rate = 0;
+            for (unsigned t = 0; t < player.Tracks(); ++t) if (player.TrackAt(t).id == s.to) rate = player.TrackAt(t).sample_rate;
+            const bool convert = rate != player.Routing().output_rate || (from_surround ? s.to != 9 : s.to == 9);
+            splices = splices && s.converted == convert && s.rate == rate && s.channels == (s.to == 9 ? 6u : 2u);
             if (!s.spliced) continue;
             const float want_before = tone(s.from), want_after = tone(s.to);
             if (spliced < probe.splice_count) {
