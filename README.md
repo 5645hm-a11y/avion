@@ -149,7 +149,7 @@ bash tools/linux/gcc.sh      # Every portable suite twice: at -O2 and with ASan/
 generated with ffmpeg as a development tool (the engine never uses it): `tools/realworld/make_mkv_fixtures.py`
 (Matroska/WebM, including the 198 MB HTTP seek file) and `tools/realworld/make_compat_matrix.py` (everyday MP4 variants).
 Large third-party clips and datasets (Big Buck Bunny, Sintel, TUM VI) are fetched by their scripts under `tools/`. Tests whose
-files are absent are not registered: a clean clone runs 229 tests and skips none.
+files are absent are not registered. Vulkan and Linux sound tests skip themselves where there is no such driver or device.
 
 ## Quickstart: four ways in
 
