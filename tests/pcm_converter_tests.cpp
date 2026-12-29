@@ -64,8 +64,8 @@ void Formats() {
     CHECK(PcmConverter::Supported(48000, 6, 48000, 2)); CHECK(PcmConverter::Supported(44100, 2, 48000, 6)); CHECK(PcmConverter::Supported(48000, 8, 48000, 2));
     // 44.1 kHz -> 48 kHz advances 147/160 of an input frame per output frame: 160 phases.
     PcmConverter c; CHECK(c.Configure(Arena(), 44100, 2, 48000, 2)); CHECK(!c.Identity());
-    CHECK(c.Taps() == 96 && c.Lookahead() == 48);
-    PcmConverter down; CHECK(down.Configure(Arena(), 48000, 1, 44100, 1)); CHECK(down.Taps() == 2 * 53); // 48 crossings at 44.1/48.
+    CHECK(c.Taps() == 256 && c.Lookahead() == 128);
+    PcmConverter down; CHECK(down.Configure(Arena(), 48000, 1, 44100, 1)); CHECK(down.Taps() == 2 * 140); // 128 crossings at 44.1/48.
     CHECK(!c.Configure(Arena(), 44100, 2, 48000, 2)); // Once.
 }
 void Identity() {
@@ -107,9 +107,9 @@ void Quality() {
     // A tone keeps its frequency, level and phase on the output's own time base: residual after fitting the tone
     // that was put in, at the time each output frame stands for (no delay), over the middle of 2 s.
     struct Pair { unsigned from, to; double hz; double residual_db; };
-    // Measured (MSVC Release): -93.5 to -133.7 dB; the 7 kHz tone at 16 kHz is near the band's edge.
-    const Pair pairs[]{{44100, 48000, 1000, -100}, {44100, 48000, 15000, -92}, {48000, 44100, 1000, -100}, {48000, 44100, 19000, -92},
-                       {22050, 48000, 3000, -100}, {96000, 48000, 5000, -120}, {32000, 44100, 440, -95}, {16000, 48000, 7000, -88}};
+    // Close to what float samples can carry.
+    const Pair pairs[]{{44100, 48000, 1000, -140}, {44100, 48000, 20000, -140}, {48000, 44100, 1000, -140}, {48000, 44100, 20000, -140},
+                       {22050, 48000, 3000, -140}, {96000, 48000, 5000, -140}, {32000, 44100, 440, -140}, {16000, 48000, 7000, -140}};
     for (const auto& p : pairs) {
         PcmConverter c; CHECK(c.Configure(Arena(), p.from, 1, p.to, 1));
         const auto in = Tone(2 * p.from, p.hz, p.from);
@@ -137,7 +137,7 @@ void Aliasing() {
         double energy = 0; for (std::size_t n = 11025; n + 11025 < out.size(); ++n) energy += static_cast<double>(out[n]) * out[n];
         const double db = 10 * std::log10(energy / static_cast<double>(out.size() - 22050) / 0.125 + 1e-30);
         std::printf("  48 -> 44.1 kHz, 23 kHz tone: %.1f dB left\n", db);
-        CHECK(db < -80); // Measured -85.5 dB.
+        CHECK(db < -140);
     }
     // Up: an 18 kHz tone at 44.1 kHz has its image at 26.1 kHz, which a 48 kHz output would fold to 21.9 kHz.
     {
@@ -145,7 +145,7 @@ void Aliasing() {
         const auto out = Convert(c, Tone(88200, 18000, 44100));
         const auto image = FitTone(out, 48000 - 26100, 48000, 12000, out.size() - 12000);
         std::printf("  44.1 -> 48 kHz, 18 kHz tone: image at 21.9 kHz %.1f dB\n", 20 * std::log10(image.amplitude / 0.5 + 1e-30));
-        CHECK(image.amplitude < 0.5 * 1e-4); // -80 dB; measured -94 dB.
+        CHECK(image.amplitude < 0.5 * 1e-7); // -140 dB.
     }
 }
 void Determinism() {
@@ -159,7 +159,7 @@ void Determinism() {
     unsigned at = 0, round = 0; const unsigned pushes[]{1, 7, 1023, 160, 2, 999, 333}, pulls[]{3, 997, 1, 64, 500, 17};
     for (;;) {
         const unsigned want = (std::min)(pushes[round % 7], 30000 - at);
-        CHECK(split.Room() <= 1024 + 47);
+        CHECK(split.Room() <= 1024 + 127);
         at += split.Push(in.data() + static_cast<std::size_t>(at) * 2, want);
         if (at == 30000 && !split.Finished()) split.Finish();
         const unsigned n = split.Pull(block.data(), pulls[round % 6]);

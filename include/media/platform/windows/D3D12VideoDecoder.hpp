@@ -189,7 +189,6 @@ private:
     ID3D12VideoDevice* video_ = nullptr;
     ID3D12VideoDecoder* decoder_ = nullptr;
     ID3D12VideoDecoderHeap* decoder_heap_ = nullptr;
-    ID3D12Heap* bitstream_heap_ = nullptr;
     ID3D12CommandQueue *copy_queue_ = nullptr, *decode_queue_ = nullptr;
     ID3D12Fence *copy_fence_ = nullptr, *decode_fence_ = nullptr, *consumer_fence_ = nullptr;
     ID3D12QueryHeap* query_heap_ = nullptr;

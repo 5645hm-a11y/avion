@@ -107,14 +107,8 @@ DecodeStatus D3D12VideoDecoder::CreateNative(ID3D12Device* device, ID3D12Fence* 
     if (texture_info.SizeInBytes == UINT64_MAX || buffer_info.SizeInBytes == UINT64_MAX ||
         texture_info.SizeInBytes > UINT64_MAX / options.surfaces || buffer_info.SizeInBytes > UINT64_MAX / options.surfaces)
         return fail(E_INVALIDARG);
-    D3D12_HEAP_DESC memory{};
-    memory.SizeInBytes = buffer_info.SizeInBytes * options.surfaces;
-    memory.Alignment = buffer_info.Alignment; memory.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
-    memory.Properties.CreationNodeMask = memory.Properties.VisibleNodeMask = 1;
-    memory.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
-    hr = device_->CreateHeap(&memory, IID_PPV_ARGS(&bitstream_heap_));
     D3D12_COMMAND_QUEUE_DESC queue{}; queue.Type = D3D12_COMMAND_LIST_TYPE_COPY;
-    if (SUCCEEDED(hr)) hr = device_->CreateCommandQueue(&queue, IID_PPV_ARGS(&copy_queue_));
+    hr = device_->CreateCommandQueue(&queue, IID_PPV_ARGS(&copy_queue_));
     queue.Type = D3D12_COMMAND_LIST_TYPE_VIDEO_DECODE;
     if (SUCCEEDED(hr)) hr = device_->CreateCommandQueue(&queue, IID_PPV_ARGS(&decode_queue_));
     if (SUCCEEDED(hr)) hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copy_fence_));
@@ -137,7 +131,8 @@ DecodeStatus D3D12VideoDecoder::CreateNative(ID3D12Device* device, ID3D12Fence* 
     // written correctly but read back as zeros when used as motion-compensation references by the
     // Intel UHD 630 media engine (driver-managed compression metadata); committed allocations let the
     // driver attach that per-resource state. They are created here, before sealing, and again only on the
-    // replacement device after a device loss.
+    // replacement device after a device loss. The bitstream buffers are committed too: placed in one heap, they made
+    // the Iris Xe driver (32.0.101.7088) crash when the decoder was closed (2026-12-29).
     D3D12_HEAP_PROPERTIES local{};
     local.Type = D3D12_HEAP_TYPE_DEFAULT; local.CreationNodeMask = local.VisibleNodeMask = 1;
     properties.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -145,7 +140,7 @@ DecodeStatus D3D12VideoDecoder::CreateNative(ID3D12Device* device, ID3D12Fence* 
         auto& context = contexts_[i];
         hr = device_->CreateCommittedResource(&local, D3D12_HEAP_FLAG_NONE, &texture,
             D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&context.surface));
-        if (SUCCEEDED(hr)) hr = device_->CreatePlacedResource(bitstream_heap_, i * buffer_info.SizeInBytes, &bitstream,
+        if (SUCCEEDED(hr)) hr = device_->CreateCommittedResource(&local, D3D12_HEAP_FLAG_NONE, &bitstream,
             D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&context.bitstream));
         if (SUCCEEDED(hr)) hr = device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &bitstream,
             D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&context.upload));
@@ -536,7 +531,7 @@ void D3D12VideoDecoder::ReleaseObjects() noexcept {
     }
     if (statistics_buffer_ && statistics_) { const D3D12_RANGE no_write{0, 0}; statistics_buffer_->Unmap(0, &no_write); }
     statistics_ = nullptr; Release(statistics_buffer_); Release(query_heap_);
-    Release(decoder_heap_); Release(decoder_); Release(bitstream_heap_);
+    Release(decoder_heap_); Release(decoder_);
     Release(copy_queue_); Release(decode_queue_); Release(copy_fence_); Release(decode_fence_); Release(consumer_fence_);
     Release(video_); Release(device_);
     if (event_) { CloseHandle(event_); event_ = nullptr; }

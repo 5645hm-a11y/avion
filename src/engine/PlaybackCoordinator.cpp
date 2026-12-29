@@ -1143,8 +1143,9 @@ void PlaybackCoordinator::Worker() noexcept {
             if (fold) dsp_controls_.spatial.store(true, std::memory_order_relaxed); // Headphones/stereo: binaural by default.
         }
         // A programme rate the endpoint's shared mix does not run at (44.1 kHz audio on a 48 kHz endpoint, as in
-        // most downloaded files): Windows resamples. The stream and its clock stay in the programme's own frames.
-        if (mix.sample_rate && mix.sample_rate != audio_.sample_rate) audio_options.allow_conversion = true;
+        // most downloaded files), or another channel count (mono, or stereo on a surround endpoint: some drivers refuse
+        // it): Windows converts. The stream and its clock stay in the programme's own frames.
+        if (mix.sample_rate && (mix.sample_rate != audio_.sample_rate || mix.channels != (fold ? 2u : channels))) audio_options.allow_conversion = true;
     }
     if (audio_.id) {
         audio_options.format.sample_rate = audio_.sample_rate; audio_options.format.channels = static_cast<std::uint16_t>(fold ? 2 : channels);

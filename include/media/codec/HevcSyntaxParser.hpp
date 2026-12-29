@@ -61,6 +61,7 @@ struct HevcPps {
     bool scaling_list_present = false, lists_modification = false, slice_header_extension = false;
     std::uint16_t column_width_minus1[19]{}, row_height_minus1[21]{}; // Signalled entries only.
     HevcScalingList scaling{};
+    bool operator==(const HevcPps&) const noexcept = default;
 };
 struct HevcReference { platform::SurfaceHandle surface{}; std::int32_t poc = 0; bool long_term = false; };
 struct HevcSlice { std::uint32_t offset = 0, bytes = 0; }; // Slice-segment NAL, excluding its length prefix.

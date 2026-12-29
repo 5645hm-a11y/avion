@@ -19,9 +19,10 @@ struct Units {
     Unit u[kMaxUnits]{}; unsigned n = 0; bool overflow = false;
     Unit* Add(const char* p, bool vowel = false, char letter = 0) noexcept {
         if (n == kMaxUnits) { overflow = true; return nullptr; }
-        auto& x = u[n++]; x = {}; std::size_t i = 0;
-        for (; p[i] && i + 1 < sizeof(x.phonemes); ++i) x.phonemes[i] = p[i];
-        x.phonemes[i] = 0; x.vowel = vowel; x.letter = letter;
+        auto& x = u[n++]; x = {};
+        const auto size = (std::min)(std::strlen(p), sizeof(x.phonemes) - 1);
+        std::memcpy(x.phonemes, p, size); // The rest is zero.
+        x.vowel = vowel; x.letter = letter;
         return &x;
     }
 };

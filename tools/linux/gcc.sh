@@ -38,6 +38,7 @@ build audio_dsp tests/audio_dsp_tests.cpp src/audio/DspProcessor.cpp src/audio/L
 build pcm_converter tests/pcm_converter_tests.cpp src/audio/PcmConverter.cpp src/audio/DspProcessor.cpp src/audio/Loudness.cpp src/audio/MasteringEq.cpp
 build time_stretch tests/time_stretch_tests.cpp src/audio/TimeStretcher.cpp
 build spectrum tests/spectrum_tests.cpp src/audio/SpectrumAnalyser.cpp
+build linux_audio tests/linux_audio_tests.cpp src/platform/posix/LinuxAudioSink.cpp src/platform/posix/SoundServerDevice.cpp src/platform/posix/KernelPcmDevice.cpp src/audio/PcmRingBuffer.cpp src/audio/DspProcessor.cpp src/audio/Loudness.cpp src/audio/MasteringEq.cpp
 build loudness tests/loudness_tests.cpp src/audio/Loudness.cpp
 build ab_loop tests/ab_loop_tests.cpp src/timeline/LoopRegion.cpp src/ai/LocalIntentDispatcher.cpp src/text/Utf8.cpp
 build telemetry_explain tests/telemetry_explain_tests.cpp src/ui/TelemetryReadout.cpp src/render/QualityGovernor.cpp

@@ -4,19 +4,49 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 namespace media::audio {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kBeta = 8.0;     // Kaiser window: about 80 dB of stop-band.
-// Of the lower rate's Nyquist frequency: with 48 zero crossings the window's transition band (about 0.106 of Nyquist
+constexpr double kBeta = 15.0;    // Kaiser window: about 145 dB of stop-band, below what a float sample can carry.
+// Of the lower rate's Nyquist frequency: with 128 zero crossings the window's transition band (about 0.076 of Nyquist
 // wide) then ends at Nyquist itself, so nothing above it folds back into the band.
-constexpr double kCutoff = 0.945;
+constexpr double kCutoff = 0.96;
 // Modified Bessel function of the first kind, order 0 (power series; converges fast for the window's arguments).
 double BesselI0(double x) noexcept {
     double sum = 1, term = 1;
     for (unsigned k = 1; k < 64; ++k) { term *= (x / (2.0 * k)) * (x / (2.0 * k)); sum += term; if (term < sum * 1e-17) break; }
     return sum;
+}
+// One output frame: the kernel row against every channel. Summed in double, so that a sample is rounded once, at the end.
+void Apply(const float* row, unsigned taps, const float* x, unsigned channels, float* out) noexcept {
+    unsigned c = 0;
+#if defined(__x86_64__) || defined(_M_X64)
+    // Two channels at a time; four running sums keep the adders busy.
+    for (; c + 2 <= channels; c += 2) {
+        __m128d sum[4]{_mm_setzero_pd(), _mm_setzero_pd(), _mm_setzero_pd(), _mm_setzero_pd()};
+        const float* p = x + c; unsigned t = 0;
+        const auto term = [&](unsigned k) noexcept {
+            const __m128d sample = _mm_cvtps_pd(_mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p + static_cast<std::size_t>(k) * channels))));
+            return _mm_mul_pd(sample, _mm_set1_pd(static_cast<double>(row[t + k])));
+        };
+        for (; t + 4 <= taps; t += 4, p += static_cast<std::size_t>(channels) * 4) {
+            sum[0] = _mm_add_pd(sum[0], term(0)); sum[1] = _mm_add_pd(sum[1], term(1));
+            sum[2] = _mm_add_pd(sum[2], term(2)); sum[3] = _mm_add_pd(sum[3], term(3));
+        }
+        for (; t < taps; ++t, p += channels) sum[0] = _mm_add_pd(sum[0], term(0));
+        const __m128d all = _mm_add_pd(_mm_add_pd(sum[0], sum[1]), _mm_add_pd(sum[2], sum[3]));
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(out + c), _mm_castps_si128(_mm_cvtpd_ps(all)));
+    }
+#endif
+    for (; c < channels; ++c) {
+        double sum = 0;
+        for (unsigned t = 0; t < taps; ++t) sum += static_cast<double>(row[t]) * static_cast<double>(x[static_cast<std::size_t>(t) * channels + c]);
+        out[c] = static_cast<float>(sum);
+    }
 }
 bool RateOk(unsigned rate) noexcept { return rate >= 8000 && rate <= 192000; }
 }
@@ -157,11 +187,7 @@ unsigned PcmConverter::Pull(float* out, unsigned frames) noexcept {
         const auto start = static_cast<std::size_t>(position_ - static_cast<std::int64_t>(before_) - first_);
         const float* row = table_ + static_cast<std::size_t>(remainder_) * taps;
         const float* x = buffer_ + start * out_channels_;
-        for (unsigned c = 0; c < out_channels_; ++c) {
-            float sum = 0;
-            for (unsigned t = 0; t < taps; ++t) sum += row[t] * x[static_cast<std::size_t>(t) * out_channels_ + c];
-            out[c] = sum;
-        }
+        Apply(row, taps, x, out_channels_, out);
         remainder_ += step_;
         position_ += remainder_ / phases_; remainder_ %= phases_;
     }

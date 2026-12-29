@@ -16,8 +16,8 @@ namespace media::audio {
 // Rate: band-limited interpolation with an exact rational step. Output frame n lies at input position
 //   p0 + n * in_rate / out_rate (input frames since Reset), kept as an integer and a remainder in units of
 //   1 / (out_rate / gcd): there is no drift, ever, and no interpolation of the kernel either. Each of those positions
-//   has its own row of a Kaiser-windowed sinc (beta 8, 48 zero crossings either side at the lower of the two rates'
-//   Nyquist, cut at 0.945 of it so that the stop band begins at that Nyquist frequency), normalised to unity gain at DC, built at Configure.
+//   has its own row of a Kaiser-windowed sinc (beta 15, 128 zero crossings either side at the lower of the two rates'
+//   Nyquist, cut at 0.96 of it so that the stop band begins at that Nyquist frequency), normalised to unity gain at DC, built at Configure.
 //   The filter is centred on the output frame's position: no delay. An output frame needs `Lookahead()` input
 //   frames past its position, so a converter holds that much input back until more arrives (or Finish pads it).
 //   Positions before the first input frame read silence.
@@ -27,7 +27,7 @@ class PcmConverter final {
 public:
     static constexpr unsigned kMaxChannels = 8;
     static constexpr unsigned kMaxPhases = 1024;    // out_rate / gcd(in_rate, out_rate): every AAC rate pair fits.
-    static constexpr unsigned kZeroCrossings = 48;  // Kernel half-width at the cut-off rate.
+    static constexpr unsigned kZeroCrossings = 128; // Kernel half-width at the cut-off rate.
     // Setup only. Rates 8-192 kHz at most 4:1 apart; `capacity` input frames can be held (Room()).
     [[nodiscard]] bool Configure(core::LinearMemoryArena& arena, unsigned in_rate, unsigned in_channels, unsigned out_rate,
                                  unsigned out_channels, unsigned capacity = 4096) noexcept;

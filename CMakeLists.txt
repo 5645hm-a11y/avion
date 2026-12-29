@@ -63,6 +63,22 @@ target_link_libraries(media_host PUBLIC media_demux media_codec media_ai media_t
 if(WIN32)
     target_compile_definitions(media_host PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
+# Audio output on Linux (docs/linux-audio.md): the sound server's protocol and the kernel's interface, spoken by the engine. No library.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(media_linux STATIC src/platform/posix/LinuxAudioSink.cpp src/platform/posix/SoundServerDevice.cpp src/platform/posix/KernelPcmDevice.cpp)
+    target_link_libraries(media_linux PUBLIC media_timing)
+endif()
+# Vulkan Video decoding (docs/vulkan.md), Linux and Windows: built when the Vulkan headers are there (libvulkan-dev, the Vulkan SDK, or
+# -DMEDIA_VULKAN_INCLUDE_DIR=<Vulkan-Headers>/include). Headers only: the loader is opened at run time.
+find_path(MEDIA_VULKAN_INCLUDE_DIR vulkan/vulkan_core.h HINTS "$ENV{VULKAN_SDK}/Include" "$ENV{VULKAN_SDK}/include")
+if(MEDIA_VULKAN_INCLUDE_DIR AND EXISTS "${MEDIA_VULKAN_INCLUDE_DIR}/vk_video/vulkan_video_codec_h265std_decode.h")
+    add_library(media_vulkan STATIC src/platform/vulkan/VulkanVideoDevice.cpp src/platform/vulkan/VulkanVideoDecoder.cpp)
+    target_include_directories(media_vulkan SYSTEM PUBLIC "${MEDIA_VULKAN_INCLUDE_DIR}")
+    target_link_libraries(media_vulkan PUBLIC media_codec PRIVATE ${CMAKE_DL_LIBS})
+    if(NOT MSVC) # {sType} and zeros for the rest: how Vulkan structures are written.
+        target_compile_options(media_vulkan PRIVATE -Wno-missing-field-initializers)
+    endif()
+endif()
 if(WIN32)
     target_sources(media_windows PRIVATE src/platform/windows/H264Dxva.cpp src/platform/windows/HevcDxva.cpp src/platform/windows/SessionFiles.cpp)
     target_link_libraries(media_windows PUBLIC media_codec media_ui media_timeline media_session)
@@ -382,11 +398,13 @@ if(BUILD_TESTING)
     # The C99 SDK from a pure C translation unit: host-driven playback of the portable fixture everywhere; on Windows it also
     # plays the chapters fixture through the windowed engine.
     # GPU live ingest through the C SDK (docs/sdk.md, "GPU live ingest"): picture controls, micro-motion, stabilisation and 2x.
-    add_executable(media_gpu_live_ingest_tests tests/gpu_live_ingest_tests.cpp tests/allocation_probe.cpp)
-    target_link_libraries(media_gpu_live_ingest_tests PRIVATE media_sdk)
-    target_include_directories(media_gpu_live_ingest_tests PRIVATE tests)
-    add_test(NAME media_gpu_live_ingest_tests COMMAND media_gpu_live_ingest_tests)
-    set_tests_properties(media_gpu_live_ingest_tests PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    if(WIN32) # Its GPU is D3D12.
+        add_executable(media_gpu_live_ingest_tests tests/gpu_live_ingest_tests.cpp tests/allocation_probe.cpp)
+        target_link_libraries(media_gpu_live_ingest_tests PRIVATE media_sdk)
+        target_include_directories(media_gpu_live_ingest_tests PRIVATE tests)
+        add_test(NAME media_gpu_live_ingest_tests COMMAND media_gpu_live_ingest_tests)
+        set_tests_properties(media_gpu_live_ingest_tests PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    endif()
     # Host-mode parity (API 17): tracks and their controls, subtitles after open, snapshots into memory, Matroska subtitles.
     add_executable(media_host_tracks_tests tests/host_tracks_tests.c tests/allocation_probe_c.cpp tests/allocation_probe.cpp)
     target_link_libraries(media_host_tracks_tests PRIVATE media_sdk)
@@ -520,6 +538,26 @@ if(BUILD_TESTING)
     target_link_libraries(media_multitrack_demux_tests PRIVATE media_demux)
     add_test(NAME media_multitrack_demux_tests COMMAND media_multitrack_demux_tests)
     set_tests_properties(media_multitrack_demux_tests PROPERTIES TIMEOUT 120)
+    if(TARGET media_linux)
+        add_executable(media_linux_audio_tests tests/linux_audio_tests.cpp tests/allocation_probe.cpp)
+        target_link_libraries(media_linux_audio_tests PRIVATE media_linux)
+        add_test(NAME media_linux_audio_tests COMMAND media_linux_audio_tests)
+        add_test(NAME media_linux_audio_device_test COMMAND media_linux_audio_tests --device default) # Silence; 77: no sound device.
+        set_tests_properties(media_linux_audio_tests media_linux_audio_device_test PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+    endif()
+    # Vulkan Video: every picture of the fixtures against a reference decoder, a seek, no allocation (77: no such driver).
+    if(TARGET media_vulkan)
+        add_executable(media_vulkan_decode_tests tests/vulkan_decode_tests.cpp tests/allocation_probe.cpp)
+        target_link_libraries(media_vulkan_decode_tests PRIVATE media_vulkan media_host media_demux)
+        target_compile_definitions(media_vulkan_decode_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+        foreach(file compat/x264_high_default.mp4 compat/x264_start_offset.mp4 compat/h264_aac_two_audio.mkv compat/stts_last_zero.mp4
+                mkv/h264_opus.mkv mkv/hevc_aac.mkv mkv/hevc10_aac.mkv)
+            get_filename_component(name "${file}" NAME_WE)
+            add_test(NAME media_vulkan_decode_${name}_test COMMAND media_vulkan_decode_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets/test_fixtures/${file}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/vulkan_decode/${name}.crc")
+            set_tests_properties(media_vulkan_decode_${name}_test PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        endforeach()
+    endif()
 endif()
 if(BUILD_TESTING AND WIN32)
     add_executable(media_hud_window_tests tests/hud_window_tests.cpp tests/allocation_probe.cpp)

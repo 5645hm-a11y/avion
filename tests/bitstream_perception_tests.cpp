@@ -64,7 +64,7 @@ struct Bits {
 // Length-prefixed (4 bytes) NAL units: one access unit.
 Bytes Unit(std::initializer_list<const Bytes*> nals) {
     Bytes out;
-    for (const auto* n : nals) { const auto size = static_cast<std::uint32_t>(n->size()); for (int i = 3; i >= 0; --i) out.push_back(static_cast<std::uint8_t>(size >> (8 * i))); out.insert(out.end(), n->begin(), n->end()); }
+    for (const auto* n : nals) { const auto size = static_cast<std::uint32_t>(n->size()); for (int i = 3; i >= 0; --i) out.push_back(static_cast<std::uint8_t>(size >> (8 * i))); for (const auto b : *n) out.push_back(b); }
     return out;
 }
 codec::BitstreamFrame Inspect(codec::BitstreamPerception& p, const Bytes& unit) {
